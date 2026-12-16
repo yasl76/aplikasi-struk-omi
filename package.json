@@ -1,0 +1,58 @@
+{
+  "name": "omi-pos-analyzer",
+  "version": "1.0.0",
+  "description": "OMI POS Log Analyzer & Shift Reconciliation Desktop App (Strict Receipt-Only Read Mode)",
+  "main": "main.js",
+  "scripts": {
+    "build:css": "tailwindcss -i ./src/ui/input.css -o ./src/ui/style.css --minify",
+    "prestart": "npm run build:css",
+    "start": "electron .",
+    "test": "node test-qa.js",
+    "predist": "npm run build:css",
+    "dist": "electron-builder --win portable"
+  },
+  "keywords": [
+    "pos",
+    "omi",
+    "receipt-analyzer",
+    "reconciliation",
+    "offline",
+    "electron"
+  ],
+  "author": "Titan Eksekutif Mart / OMI",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "xlsx": "^0.18.5",
+    "xlsx-js-style": "^1.2.0"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "tailwindcss": "^3.4.19"
+  },
+  "build": {
+    "appId": "com.titanomi.posanalyzer",
+    "productName": "OMI POS Log Analyzer",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "OMI-POS-Log-Analyzer-Portable-${version}.exe"
+    }
+  }
+}

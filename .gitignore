@@ -1,5 +1,47 @@
-# Object file
-*.o
+# Dependensi & Hasil Build
+node_modules/
+dist/
+out/
+build/
+*.exe
+!test/fixtures/blocked_files/setup.exe
+*.msi
+*.asar
+*.zip
 
-# Ada Library Information
-*.ali
+# Laporan Excel & File Sementara
+*.xlsx
+*.xls
+test/fixtures/generated_reports/
+test_verify.xlsx
+
+# Tangkapan Layar Debug di Root Proyek
+/*.png
+/*.jpg
+
+# Cache Lokal, Konfigurasi & State Aplikasi
+config.json
+pos_history_cache.json
+sim_state.json
+*.tmp_*
+*.log
+npm-debug.log*
+
+# Folder Log Toko & Semua File Struk POS (.TXT) — Tidak Pernah Di-Commit ke Repo Public!
+STRUK/
+log-toko/
+backup/
+*.bak
+sample-logs/*.TXT
+sample-logs/*.txt
+test/fixtures/valid_pos/*.TXT
+test/fixtures/valid_pos/*.txt
+[0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*.TXT
+[0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*.txt
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
