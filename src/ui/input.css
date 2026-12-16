@@ -1,0 +1,536 @@
+/* OMI POS Log Analyzer — Modern Clean Light & Refined Dark Design System */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --surface-subtle: #f9fafb;
+  --surface-hover: #f2f4f7;
+  --surface-hero: #f8faff;
+  --surface-voucher: #faf8ff;
+  --surface-total: #eff6ff;
+  --border: #e4e7ec;
+  --border-strong: #d0d5dd;
+  --text: #101828;
+  --text-secondary: #344054;
+  --text-muted: #667085;
+  --text-faint: #98a2b3;
+
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --primary-soft: #eff6ff;
+  --primary-text: #1d4ed8;
+  --primary-border: #bfdbfe;
+
+  --success: #059669;
+  --success-text: #047857;
+  --success-soft: #ecfdf5;
+  --success-border: #a7f3d0;
+
+  --teal: #0d9488;
+  --teal-text: #0f766e;
+  --teal-soft: #f0fdfa;
+  --teal-border: #99f6e4;
+
+  --indigo: #4f46e5;
+  --indigo-text: #4338ca;
+  --indigo-soft: #eef2ff;
+  --indigo-border: #c7d2fe;
+
+  --voucher: #7c3aed;
+  --voucher-text: #6d28d9;
+  --voucher-soft: #f5f3ff;
+  --voucher-border: #ddd6fe;
+
+  --warning: #d97706;
+  --warning-text: #b45309;
+  --warning-soft: #fffbeb;
+  --warning-border: #fde68a;
+
+  --danger: #e11d48;
+  --danger-text: #be123c;
+  --danger-soft: #fff1f2;
+  --danger-border: #fecdd3;
+
+  --chart-grid: #eaecf0;
+  --chart-axis: #d0d5dd;
+  --chart-label: #667085;
+  --chart-crosshair: #98a2b3;
+  --modal-backdrop: rgba(16, 24, 40, 0.45);
+}
+
+html[data-theme="dark"] {
+  --bg: #0f1115;
+  --surface: #161920;
+  --surface-subtle: #1c2029;
+  --surface-hover: #232834;
+  --surface-hero: #181e2c;
+  --surface-voucher: #1d1929;
+  --surface-total: #192234;
+  --border: #262b36;
+  --border-strong: #343b4a;
+  --text: #f2f4f7;
+  --text-secondary: #d0d5dd;
+  --text-muted: #98a2b3;
+  --text-faint: #667085;
+
+  --primary: #3b82f6;
+  --primary-hover: #2563eb;
+  --primary-soft: rgba(59, 130, 246, 0.14);
+  --primary-text: #93c5fd;
+  --primary-border: rgba(59, 130, 246, 0.35);
+
+  --success: #10b981;
+  --success-text: #6ee7b7;
+  --success-soft: rgba(16, 185, 129, 0.14);
+  --success-border: rgba(16, 185, 129, 0.35);
+
+  --teal: #14b8a6;
+  --teal-text: #5eead4;
+  --teal-soft: rgba(20, 184, 166, 0.14);
+  --teal-border: rgba(20, 184, 166, 0.35);
+
+  --indigo: #6366f1;
+  --indigo-text: #a5b4fc;
+  --indigo-soft: rgba(99, 102, 241, 0.14);
+  --indigo-border: rgba(99, 102, 241, 0.35);
+
+  --voucher: #8b5cf6;
+  --voucher-text: #c4b5fd;
+  --voucher-soft: rgba(139, 92, 246, 0.16);
+  --voucher-border: rgba(139, 92, 246, 0.38);
+
+  --warning: #f59e0b;
+  --warning-text: #fcd34d;
+  --warning-soft: rgba(245, 158, 11, 0.15);
+  --warning-border: rgba(245, 158, 11, 0.35);
+
+  --danger: #f43f5e;
+  --danger-text: #fda4af;
+  --danger-soft: rgba(244, 63, 94, 0.15);
+  --danger-border: rgba(244, 63, 94, 0.35);
+
+  --chart-grid: #262b36;
+  --chart-axis: #343b4a;
+  --chart-label: #98a2b3;
+  --chart-crosshair: #667085;
+  --modal-backdrop: rgba(0, 0, 0, 0.68);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg);
+  color: var(--text);
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-feature-settings: "tnum";
+  font-variant-numeric: tabular-nums;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom Clean Scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Hide Spin buttons for number inputs */
+input[type=number]::-webkit-inner-spin-button,
+input[type=number]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type=number] {
+  -moz-appearance: textfield;
+}
+
+/* Semantic Surfaces & Borders */
+.ui-header {
+  background-color: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.ui-card {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+}
+
+.ui-subtle {
+  background-color: var(--surface-subtle);
+}
+
+.ui-border {
+  border-color: var(--border);
+}
+
+.divide-x > :not([hidden]) ~ :not([hidden]),
+.divide-y > :not([hidden]) ~ :not([hidden]) {
+  border-color: var(--border);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ui-border-strong {
+  border-color: var(--border-strong);
+}
+
+.ui-text { color: var(--text); }
+.ui-text-secondary { color: var(--text-secondary); }
+.ui-text-muted { color: var(--text-muted); }
+.ui-text-faint { color: var(--text-faint); }
+
+/* Segmented Navigation */
+.ui-seg-group {
+  background-color: var(--surface-hover);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.nav-view-btn,
+.seg-btn {
+  color: var(--text-muted);
+  background: transparent;
+  border-radius: 6px;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.nav-view-btn:hover,
+.seg-btn:hover {
+  color: var(--text);
+}
+
+.nav-view-btn.active,
+.seg-btn.active {
+  background-color: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.08);
+}
+
+/* Shift Tabs */
+.shift-tab {
+  background-color: var(--surface);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.shift-tab:hover {
+  background-color: var(--surface-subtle);
+  color: var(--text);
+}
+
+.shift-tab.active {
+  background-color: var(--primary);
+  color: #ffffff;
+  border-color: var(--primary);
+}
+
+/* Filter Chips & Preset Buttons */
+.filter-btn,
+.preset-btn {
+  background-color: var(--surface);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.filter-btn:hover,
+.preset-btn:hover {
+  background-color: var(--surface-subtle);
+  color: var(--text);
+}
+
+.filter-btn.active,
+.preset-btn.active {
+  background-color: var(--primary);
+  color: #ffffff;
+  border-color: var(--primary);
+}
+
+.filter-btn[data-filter="voucher"].active {
+  background-color: var(--voucher);
+  border-color: var(--voucher);
+  color: #ffffff;
+}
+
+/* Right Panel Underline Tabs */
+.panel-tab {
+  color: var(--text-muted);
+  border-bottom: 2px solid transparent;
+  transition: color 0.15s ease, border-color 0.15s ease;
+  white-space: nowrap;
+}
+
+.panel-tab:hover {
+  color: var(--text);
+}
+
+.panel-tab.active {
+  color: var(--text);
+  border-bottom-color: var(--primary);
+}
+
+/* Primary & Secondary Buttons */
+.ui-btn-primary {
+  background-color: var(--primary);
+  color: #ffffff;
+  border: 1px solid var(--primary);
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+  white-space: nowrap;
+}
+.ui-btn-primary:hover {
+  background-color: var(--primary-hover);
+}
+
+.ui-btn-secondary {
+  background-color: var(--surface);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-strong);
+  transition: background-color 0.15s ease, color 0.15s ease;
+  white-space: nowrap;
+}
+.ui-btn-secondary:hover {
+  background-color: var(--surface-hover);
+  color: var(--text);
+}
+
+/* Inputs & Selects */
+.ui-input {
+  background-color: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.ui-input:focus,
+.ui-input:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+  outline: none;
+}
+
+select option {
+  background-color: var(--surface);
+  color: var(--text);
+}
+
+html[data-theme="dark"] input[type="date"] {
+  color-scheme: dark;
+}
+
+/* Tinted Semantic Status Pills (Restrained, Zero Neon) */
+.pill-success {
+  background-color: var(--success-soft);
+  color: var(--success-text);
+  border: 1px solid var(--success-border);
+}
+.pill-primary {
+  background-color: var(--primary-soft);
+  color: var(--primary-text);
+  border: 1px solid var(--primary-border);
+}
+.pill-teal {
+  background-color: var(--teal-soft);
+  color: var(--teal-text);
+  border: 1px solid var(--teal-border);
+}
+.pill-indigo {
+  background-color: var(--indigo-soft);
+  color: var(--indigo-text);
+  border: 1px solid var(--indigo-border);
+}
+.pill-voucher {
+  background-color: var(--voucher-soft);
+  color: var(--voucher-text);
+  border: 1px solid var(--voucher-border);
+}
+.pill-warning {
+  background-color: var(--warning-soft);
+  color: var(--warning-text);
+  border: 1px solid var(--warning-border);
+}
+.pill-danger {
+  background-color: var(--danger-soft);
+  color: var(--danger-text);
+  border: 1px solid var(--danger-border);
+}
+.pill-neutral {
+  background-color: var(--surface-subtle);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
+/* Interactive Table Rows */
+.receipt-row,
+.recap-row {
+  transition: background-color 0.12s ease;
+}
+.receipt-row:hover,
+.recap-row:hover {
+  background-color: var(--surface-subtle);
+}
+
+/* Modal Backdrop & Thermal Paper */
+.ui-modal-backdrop {
+  background-color: var(--modal-backdrop);
+}
+
+.thermal-receipt-paper {
+  background-color: var(--surface-subtle);
+  color: var(--text);
+  font-family: "Courier New", Courier, monospace;
+  border: 1px solid var(--border);
+}
+
+/* Invalid Date Input Highlight */
+.ui-input-invalid {
+  border-color: var(--danger) !important;
+  box-shadow: 0 0 0 3px var(--danger-soft) !important;
+}
+
+/* Excel 4-Sheet Workbook Preview Styles */
+.xls-sheet-tab {
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+  position: relative;
+  bottom: -1px;
+}
+
+.xls-sheet-tab:hover {
+  color: var(--text);
+  background-color: var(--surface-hover);
+}
+
+.xls-sheet-tab.active {
+  background-color: var(--surface);
+  color: var(--primary-text);
+  border-color: var(--border);
+  box-shadow: 0 -2px 0 var(--primary) inset;
+}
+
+.xls-sheet-paper {
+  background-color: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.06);
+}
+
+.xls-banner {
+  background-color: #101828;
+  color: #ffffff;
+  padding: 12px 16px;
+}
+
+.xls-banner-sub {
+  background-color: #1e293b;
+  color: #e2e8f0;
+  padding: 6px 16px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.xls-banner-meta {
+  background-color: var(--surface-subtle);
+  color: var(--text-muted);
+  padding: 6px 16px;
+  font-size: 11px;
+  border-bottom: 1px solid var(--border);
+}
+
+.xls-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.xls-table th {
+  color: #ffffff;
+  font-weight: 700;
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  white-space: nowrap;
+}
+
+.xls-th-navy { background-color: #1e3a8a; }
+.xls-th-teal { background-color: #0f766e; }
+.xls-th-violet { background-color: #5b21b6; }
+
+.xls-table td {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.xls-table tbody tr:nth-child(even) {
+  background-color: var(--surface-subtle);
+}
+
+.xls-total-row td {
+  background-color: var(--surface-total) !important;
+  font-weight: 700;
+  border-top: 2px solid var(--primary-border);
+  border-bottom: 3px double var(--primary);
+  color: var(--text);
+}
+
+.xls-section-bar {
+  padding: 7px 12px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
