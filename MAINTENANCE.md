@@ -98,7 +98,7 @@ git push origin --tags
 - **Rollback Aman:** Sebelum menimpa file `.exe` di komputer toko dengan versi baru, pindahkan `.exe` lama ke subfolder `backup/`.
 - **Privasi Repository Public:** Seluruh file log struk `.TXT` dikecualikan melalui `.gitignore`, sehingga repository **100% aman dipublikasikan (Public)** tanpa risiko kebocoran data transaksi, nomor kartu, maupun data kasir/pelanggan.
 - **Distribusi `.exe` via GitHub Releases (1-Klik Download di PC Toko):**
-  1. Buka halaman **Releases** pada repository GitHub Anda (`https://github.com/yael23/aplikasi-struk-omi/releases`).
+  1. Buka halaman **Releases** pada repository GitHub Anda (`https://github.com/yasl76/aplikasi-struk-omi/releases`).
   2. Klik **Draft a new release** → pilih tag versi (misal `v1.0.0`).
   3. Unggah file `dist/OMI-POS-Log-Analyzer-Portable-1.0.0.exe` ke kotak **Attach binaries** lalu klik **Publish release**.
-  4. Di komputer toko, cukup buka `https://github.com/yael23/aplikasi-struk-omi/releases/latest` di browser dan klik file `.exe` untuk mengunduh langsung tanpa perlu login atau install Git/Node.js.
+  4. Di komputer toko, cukup buka `https://github.com/yasl76/aplikasi-struk-omi/releases/latest` di browser dan klik file `.exe` untuk mengunduh langsung tanpa perlu login atau install Git/Node.js.
