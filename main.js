@@ -10,8 +10,9 @@ const reconciler = require('./src/core/reconciler');
 const securityGuard = require('./src/core/securityGuard');
 const watcher = require('./src/core/watcher');
 const excelExporter = require('./src/core/excelExporter');
+const titanTracker = require('./src/core/titanTracker');
 
-const HISTORY_CACHE_VERSION = 2;
+const HISTORY_CACHE_VERSION = 3;
 
 let mainWindow = null;
 let activeWatchedFolder = null;
@@ -127,7 +128,7 @@ function setupWatcher(folderPath) {
         blockedFiles: blocked
       });
     }
-  });
+  }, { skipInitialScan: true });
 }
 
 // ----------------------------------------------------
@@ -175,17 +176,30 @@ function shortPaymentName(type) {
 
 ipcMain.handle('pos:get-initial-state', async () => {
   const cfg = cache.loadConfig(getConfigPath()) || {};
-  let folder = cfg.watchedFolder || null;
+  let folder = (typeof cfg.watchedFolder === 'string' && cfg.watchedFolder.trim()) ? cfg.watchedFolder : null;
   const theme = cfg.theme === 'dark' ? 'dark' : 'light';
 
-  // Default to sample-logs or fixture dir if config doesn't exist
-  if (!folder || !fs.existsSync(folder)) {
+  // B-01: Validate persisted watchedFolder before watching (block missing/system dirs)
+  if (folder) {
+    const guardRes = securityGuard.validateDirectory(folder);
+    if (!guardRes || guardRes.allowed === false) {
+      folder = null;
+      updateAppConfig({ watchedFolder: null });
+    } else if (guardRes.dirPath) {
+      folder = guardRes.dirPath;
+    }
+  }
+
+  // Default to sample-logs or fixture dir if config doesn't exist or was invalid
+  if (!folder) {
     const sampleDir = path.join(__dirname, 'sample-logs');
     const fixtureDir = path.join(__dirname, 'test', 'fixtures');
-    if (fs.existsSync(sampleDir)) {
-      folder = sampleDir;
-    } else if (fs.existsSync(fixtureDir)) {
-      folder = fixtureDir;
+    for (const candidate of [sampleDir, fixtureDir]) {
+      const guardRes = securityGuard.validateDirectory(candidate);
+      if (guardRes && guardRes.allowed) {
+        folder = guardRes.dirPath || candidate;
+        break;
+      }
     }
   }
 
@@ -221,7 +235,8 @@ ipcMain.handle('pos:save-theme', async (event, theme) => {
 });
 
 ipcMain.handle('pos:select-folder', async () => {
-  const result = await dialog.showOpenDialog(mainWindow, {
+  const dialogParent = (mainWindow && !mainWindow.isDestroyed()) ? mainWindow : undefined;
+  const result = await dialog.showOpenDialog(dialogParent, {
     title: 'Pilih Folder Log Struk POS (.TXT)',
     properties: ['openDirectory']
   });
@@ -231,19 +246,20 @@ ipcMain.handle('pos:select-folder', async () => {
   }
 
   const selectedPath = result.filePaths[0];
-  const guardRes = securityGuard.validateDirectory ? securityGuard.validateDirectory(selectedPath) : { allowed: true };
-  if (guardRes && guardRes.allowed === false) {
-    return { error: guardRes.reason || 'Direktori dilarang oleh Security Guard' };
+  const guardRes = securityGuard.validateDirectory(selectedPath);
+  if (!guardRes || guardRes.allowed === false) {
+    return { error: (guardRes && guardRes.reason) || 'Direktori dilarang oleh Security Guard' };
   }
 
-  setupWatcher(selectedPath);
-  const scan = getFolderScan(selectedPath, true);
+  const safeFolder = guardRes.dirPath || selectedPath;
+  setupWatcher(safeFolder);
+  const scan = getFolderScan(safeFolder, true);
   const blocked = typeof securityGuard.getBlockedFilesAudit === 'function'
     ? securityGuard.getBlockedFilesAudit()
     : (securityGuard.blockedFiles || []);
 
   return {
-    watchedFolder: selectedPath,
+    watchedFolder: safeFolder,
     availableDates: scan.availableDates || [],
     validFilesCount: scan.validFilesCount || 0,
     blockedFiles: blocked
@@ -251,6 +267,9 @@ ipcMain.handle('pos:select-folder', async () => {
 });
 
 ipcMain.handle('pos:load-date', async (event, dateKey) => {
+  if (typeof dateKey !== 'string' || !dateKey.trim()) {
+    return { error: 'Parameter tanggal tidak valid' };
+  }
   if (!activeWatchedFolder || !fs.existsSync(activeWatchedFolder)) {
     return { error: 'Folder belum dipilih' };
   }
@@ -292,7 +311,14 @@ ipcMain.handle('pos:load-date', async (event, dateKey) => {
   };
 });
 
-ipcMain.handle('pos:save-simulation', async (event, { simKey, kasAktual, denominations }) => {
+ipcMain.handle('pos:save-simulation', async (event, payload) => {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { success: false, error: 'Payload simulasi tidak valid' };
+  }
+  const { simKey, kasAktual, denominations } = payload;
+  if (typeof simKey !== 'string' || !simKey.trim()) {
+    return { success: false, error: 'simKey tidak valid' };
+  }
   if (cache.saveSimulationState) {
     cache.saveSimulationState(simKey, { kasAktual, denominations }, getSimStatePath());
     return { success: true };
@@ -430,6 +456,32 @@ function buildDayRecapSummary(dateKey, normKey, fullPath, parseFn, reconcileFn) 
     }
   }
 
+  const rawTitanDay = titanTracker.extractTitanDayFromShifts(rawShifts, normKey, displayDate);
+  const titanDay = {
+    summary: rawTitanDay.summary,
+    items: (Array.isArray(rawTitanDay.items) ? rawTitanDay.items : []).map(item => ({
+      plu: item.plu,
+      name: item.name,
+      qtyOut: item.qtyOut,
+      txCount: item.txCount,
+      minPrice: item.minPrice,
+      maxPrice: item.maxPrice,
+      lastPrice: item.lastPrice,
+      grossSales: item.grossSales,
+      itemDiscount: item.itemDiscount,
+      netSales: item.netSales,
+      transactions: (Array.isArray(item.transactions) ? item.transactions : []).map(tx => ({
+        receiptNo: tx.receiptNo,
+        time: tx.time,
+        shift: tx.shift,
+        qty: tx.qty,
+        unitPrice: tx.unitPrice,
+        discount: tx.discount,
+        total: tx.total
+      }))
+    }))
+  };
+
   return {
     dailyRow: {
       tanggal: displayDate,
@@ -455,31 +507,14 @@ function buildDayRecapSummary(dateKey, normKey, fullPath, parseFn, reconcileFn) 
     shiftRows,
     memberCreditRows,
     edcCardRows,
-    voucherRows
+    voucherRows,
+    titanDay
   };
 }
 
-ipcMain.handle('pos:get-period-recap', async (event, { startDate, endDate } = {}) => {
-  if (!activeWatchedFolder || !fs.existsSync(activeWatchedFolder)) {
-    return { error: 'Folder belum dipilih' };
-  }
-
+function loadCachedDaySummaries(startDate, endDate) {
   const normStart = toStandardDateKey(startDate);
   const normEnd = toStandardDateKey(endDate);
-
-  // Defense-in-depth reversed date range guard
-  if (normStart && normEnd && normStart > normEnd) {
-    return {
-      error: 'REVERSED_DATE_RANGE',
-      message: 'Tanggal mulai tidak boleh lebih besar daripada tanggal sampai.',
-      startDate: startDate || '',
-      endDate: endDate || '',
-      daily: [],
-      shifts: [],
-      periodic: { weekly: [], monthly: [], yearly: [] },
-      audit: { memberCredit: [], edcCards: [], vouchers: [] }
-    };
-  }
 
   const scan = getFolderScan(activeWatchedFolder, false);
   const parseFn = parser.parsePOSLog || parser.parseLog;
@@ -487,8 +522,12 @@ ipcMain.handle('pos:get-period-recap', async (event, { startDate, endDate } = {}
 
   const allDates = (scan.availableDates || []).slice().sort((a, b) => toStandardDateKey(a).localeCompare(toStandardDateKey(b)));
   const availableRange = allDates.length > 0
-    ? { minDate: toStandardDateKey(allDates[0]), maxDate: toStandardDateKey(allDates[allDates.length - 1]) }
-    : { minDate: '', maxDate: '' };
+    ? {
+        minDate: toStandardDateKey(allDates[0]),
+        maxDate: toStandardDateKey(allDates[allDates.length - 1]),
+        availableDates: allDates
+      }
+    : { minDate: '', maxDate: '', availableDates: [] };
 
   const filteredDates = allDates.filter(d => {
     const normD = toStandardDateKey(d);
@@ -497,7 +536,7 @@ ipcMain.handle('pos:get-period-recap', async (event, { startDate, endDate } = {}
     return true;
   });
 
-  // Incremental History Cache (pos_history_cache.json) for instant 500-1000+ file recap
+  // Incremental History Cache (pos_history_cache.json) v3 for instant 500-1000+ file recap & TITAN tracking
   const cachePath = getHistoryCachePath();
   let cacheStore = cache.loadCache ? cache.loadCache(cachePath) : { cacheVersion: HISTORY_CACHE_VERSION, lastScannedFolder: activeWatchedFolder, entries: {} };
   if (!cacheStore || cacheStore.cacheVersion !== HISTORY_CACHE_VERSION || cacheStore.lastScannedFolder !== activeWatchedFolder) {
@@ -519,6 +558,7 @@ ipcMain.handle('pos:get-period-recap', async (event, { startDate, endDate } = {}
   const memberCreditAudit = [];
   const edcCardAudit = [];
   const voucherAudit = [];
+  const titanDays = [];
 
   for (const dateKey of filteredDates) {
     const normKey = toStandardDateKey(dateKey);
@@ -543,6 +583,7 @@ ipcMain.handle('pos:get-period-recap', async (event, { startDate, endDate } = {}
       && cachedEntry.cacheVersion === HISTORY_CACHE_VERSION
       && cachedEntry.filePath === fullPath
       && cachedEntry.daySummary
+      && cachedEntry.daySummary.titanDay
       && cache.isCacheValid(cachedEntry, stat)
     ) {
       summary = cachedEntry.daySummary;
@@ -574,6 +615,7 @@ ipcMain.handle('pos:get-period-recap', async (event, { startDate, endDate } = {}
       if (Array.isArray(summary.memberCreditRows)) memberCreditAudit.push(...summary.memberCreditRows);
       if (Array.isArray(summary.edcCardRows)) edcCardAudit.push(...summary.edcCardRows);
       if (Array.isArray(summary.voucherRows)) voucherAudit.push(...summary.voucherRows);
+      if (summary.titanDay && summary.titanDay.summary) titanDays.push(summary.titanDay);
     }
   }
 
@@ -584,6 +626,66 @@ ipcMain.handle('pos:get-period-recap', async (event, { startDate, endDate } = {}
       // Non-fatal: cache write failure never blocks recap output
     }
   }
+
+  return {
+    scan,
+    dailyRecap,
+    shiftRecap,
+    memberCreditAudit,
+    edcCardAudit,
+    voucherAudit,
+    titanDays,
+    meta: {
+      totalDays: dailyRecap.length,
+      cacheHits,
+      cacheMisses,
+      skippedFiles,
+      availableRange
+    }
+  };
+}
+
+ipcMain.handle('pos:get-period-recap', async (event, payload = {}) => {
+  if (payload !== undefined && payload !== null && (typeof payload !== 'object' || Array.isArray(payload))) {
+    return {
+      error: 'Parameter filter tidak valid',
+      daily: [],
+      shifts: [],
+      periodic: { weekly: [], monthly: [], yearly: [] },
+      audit: { memberCredit: [], edcCards: [], vouchers: [] }
+    };
+  }
+  const { startDate, endDate } = payload || {};
+
+  if (!activeWatchedFolder || !fs.existsSync(activeWatchedFolder)) {
+    return { error: 'Folder belum dipilih' };
+  }
+
+  const normStart = toStandardDateKey(startDate);
+  const normEnd = toStandardDateKey(endDate);
+
+  // Defense-in-depth reversed date range guard
+  if (normStart && normEnd && normStart > normEnd) {
+    return {
+      error: 'REVERSED_DATE_RANGE',
+      message: 'Tanggal mulai tidak boleh lebih besar daripada tanggal sampai.',
+      startDate: startDate || '',
+      endDate: endDate || '',
+      daily: [],
+      shifts: [],
+      periodic: { weekly: [], monthly: [], yearly: [] },
+      audit: { memberCredit: [], edcCards: [], vouchers: [] }
+    };
+  }
+
+  const {
+    dailyRecap,
+    shiftRecap,
+    memberCreditAudit,
+    edcCardAudit,
+    voucherAudit,
+    meta
+  } = loadCachedDaySummaries(startDate, endDate);
 
   // Periodic aggregations: Weekly, Monthly, and Yearly (single source of truth for Chart & Excel Sheet 3)
   const weeklyMap = {};
@@ -680,35 +782,35 @@ ipcMain.handle('pos:get-period-recap', async (event, { startDate, endDate } = {}
       edcCards: edcCardAudit,
       vouchers: voucherAudit
     },
-    meta: {
-      totalDays: dailyRecap.length,
-      cacheHits,
-      cacheMisses,
-      skippedFiles,
-      availableRange
-    }
+    meta
   };
 });
 
-function buildSuggestedExcelFilename(recapData) {
+function buildSuggestedExcelFilename(recapData, prefix = 'Rekap_POS') {
   const s = toStandardDateKey(recapData?.startDate);
   const e = toStandardDateKey(recapData?.endDate);
-  if (s && e) return `Rekap_POS_${s}_sd_${e}.xlsx`;
+  if (s && e) {
+    return s === e ? `${prefix}_${s}.xlsx` : `${prefix}_${s}_sd_${e}.xlsx`;
+  }
   if (Array.isArray(recapData?.daily) && recapData.daily.length > 0) {
     const first = toStandardDateKey(recapData.daily[0].dateKey || recapData.daily[0].tanggal);
     const last = toStandardDateKey(recapData.daily[recapData.daily.length - 1].dateKey || recapData.daily[recapData.daily.length - 1].tanggal);
     if (first && last) {
-      return first === last ? `Rekap_POS_${first}.xlsx` : `Rekap_POS_${first}_sd_${last}.xlsx`;
+      return first === last ? `${prefix}_${first}.xlsx` : `${prefix}_${first}_sd_${last}.xlsx`;
     }
   }
   const now = new Date();
   const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
-  return `Rekap_POS_${stamp}.xlsx`;
+  return `${prefix}_${stamp}.xlsx`;
 }
 
 ipcMain.handle('pos:export-excel', async (event, recapData) => {
-  const defaultFilename = buildSuggestedExcelFilename(recapData);
-  const result = await dialog.showSaveDialog(mainWindow, {
+  if (!recapData || typeof recapData !== 'object' || Array.isArray(recapData)) {
+    return { error: 'Data rekap tidak valid untuk ekspor Excel' };
+  }
+  const defaultFilename = buildSuggestedExcelFilename(recapData, 'Rekap_POS');
+  const dialogParent = (mainWindow && !mainWindow.isDestroyed()) ? mainWindow : undefined;
+  const result = await dialog.showSaveDialog(dialogParent, {
     title: 'Simpan Laporan Rekap POS Excel (.xlsx)',
     defaultPath: defaultFilename,
     filters: [{ name: 'Excel Workbook', extensions: ['xlsx'] }]
@@ -724,6 +826,200 @@ ipcMain.handle('pos:export-excel', async (event, recapData) => {
   } catch (err) {
     return { error: err.message };
   }
+});
+
+// ----------------------------------------------------
+// TITAN / TTN (PLU 74*) Outgoing Goods IPC Handlers
+// ----------------------------------------------------
+
+ipcMain.handle('pos:get-titan-recap', async (event, payload = {}) => {
+  if (payload !== undefined && payload !== null && (typeof payload !== 'object' || Array.isArray(payload))) {
+    return {
+      error: 'Parameter filter tidak valid',
+      totals: null,
+      skus: [],
+      daily: [],
+      periodic: { weekly: [], monthly: [], quarterly: [], semiannual: [], yearly: [] }
+    };
+  }
+  const { startDate, endDate } = payload || {};
+
+  if (!activeWatchedFolder || !fs.existsSync(activeWatchedFolder)) {
+    return { error: 'Folder belum dipilih' };
+  }
+
+  const normStart = toStandardDateKey(startDate);
+  const normEnd = toStandardDateKey(endDate);
+
+  if (normStart && normEnd && normStart > normEnd) {
+    return {
+      error: 'REVERSED_DATE_RANGE',
+      message: 'Tanggal mulai tidak boleh lebih besar daripada tanggal sampai.',
+      startDate: startDate || '',
+      endDate: endDate || '',
+      totals: null,
+      skus: [],
+      daily: [],
+      periodic: { weekly: [], monthly: [], quarterly: [], semiannual: [], yearly: [] }
+    };
+  }
+
+  const { titanDays, meta } = loadCachedDaySummaries(startDate, endDate);
+  const aggregated = titanTracker.aggregateTitanRecap(titanDays, { startDate, endDate });
+  return {
+    ...aggregated,
+    meta
+  };
+});
+
+ipcMain.handle('pos:export-titan-excel', async (event, titanRecapData) => {
+  if (!titanRecapData || typeof titanRecapData !== 'object' || Array.isArray(titanRecapData)) {
+    return { error: 'Data rekap TITAN tidak valid untuk ekspor Excel' };
+  }
+  const defaultFilename = buildSuggestedExcelFilename(titanRecapData, 'Rekap_TITAN');
+  const dialogParent = (mainWindow && !mainWindow.isDestroyed()) ? mainWindow : undefined;
+  const result = await dialog.showSaveDialog(dialogParent, {
+    title: 'Simpan Laporan Rekap Barang TITAN Excel (.xlsx)',
+    defaultPath: defaultFilename,
+    filters: [{ name: 'Excel Workbook', extensions: ['xlsx'] }]
+  });
+
+  if (result.canceled || !result.filePath) {
+    return { canceled: true };
+  }
+
+  try {
+    await excelExporter.exportTitanExcel(titanRecapData, result.filePath);
+    return { success: true, filePath: result.filePath };
+  } catch (err) {
+    return { error: err.message };
+  }
+});
+
+ipcMain.handle('pos:get-titan-sku-receipts', async (event, payload = {}) => {
+  if (payload !== undefined && payload !== null && (typeof payload !== 'object' || Array.isArray(payload))) {
+    return { error: 'Parameter permintaan tidak valid', receipts: [], totalReceipts: 0 };
+  }
+  const { plu = '', name = '', startDate = '', endDate = '' } = payload || {};
+
+  if (!activeWatchedFolder || !fs.existsSync(activeWatchedFolder)) {
+    return { error: 'Folder belum dipilih', receipts: [], totalReceipts: 0 };
+  }
+
+  const normStart = toStandardDateKey(startDate);
+  const normEnd = toStandardDateKey(endDate);
+  if (normStart && normEnd && normStart > normEnd) {
+    return {
+      error: 'REVERSED_DATE_RANGE',
+      message: 'Tanggal mulai tidak boleh lebih besar daripada tanggal sampai.',
+      plu: String(plu || '').trim(),
+      name: String(name || '').trim(),
+      receipts: [],
+      totalReceipts: 0
+    };
+  }
+
+  const cleanPlu = String(plu || '').trim();
+  const cleanName = String(name || '').trim();
+  const targetKey = cleanPlu || cleanName.toUpperCase();
+  if (!targetKey) {
+    return { error: 'PLU atau nama barang TITAN wajib diisi', plu: cleanPlu, name: cleanName, receipts: [], totalReceipts: 0 };
+  }
+
+  const { scan, titanDays } = loadCachedDaySummaries(startDate, endDate);
+  const parseFn = parser.parsePOSLog || parser.parseLog;
+  const matchingDays = titanDays.filter(day =>
+    Array.isArray(day.items) && day.items.some(it => {
+      const k = String(it.plu || '').trim() || String(it.name || '').trim().toUpperCase();
+      return k === targetKey;
+    })
+  );
+
+  const receipts = [];
+  for (const day of matchingDays) {
+    const dk = toStandardDateKey(day.summary?.dateKey || day.summary?.tanggal || '');
+    const formatted = dk.length === 8 ? `${dk.substring(0, 4)}-${dk.substring(4, 6)}-${dk.substring(6, 8)}` : dk;
+    const matched = (scan.dateFileMap && (scan.dateFileMap[dk] || scan.dateFileMap[formatted]))
+      || (scan.largestFiles && (scan.largestFiles[dk] || scan.largestFiles[formatted]))
+      || scan.selectedFiles?.[dk] || scan.selectedFiles?.[formatted];
+    if (!matched) continue;
+
+    const fullPath = matched.fullPath || matched.filePath || path.join(activeWatchedFolder, matched.fileName || matched);
+    let rawShifts = [];
+    try {
+      rawShifts = parseFn(fullPath);
+    } catch (_) {
+      continue;
+    }
+
+    for (let sIdx = 0; sIdx < rawShifts.length; sIdx++) {
+      const s = rawShifts[sIdx];
+      if (!s || typeof s !== 'object') continue;
+      const shiftNo = s.shift != null ? s.shift : (sIdx + 1);
+      const tanggal = s.tanggal || day.summary?.tanggal || '';
+      const shiftReceipts = Array.isArray(s.receipts) ? s.receipts : [];
+
+      for (let rIdx = 0; rIdx < shiftReceipts.length; rIdx++) {
+        const r = shiftReceipts[rIdx];
+        if (!r || typeof r !== 'object') continue;
+        const rItems = Array.isArray(r.items) ? r.items : [];
+
+        let matchedCount = 0;
+        let qtySum = 0;
+        let discSum = 0;
+        let itemTotalSum = 0;
+        let unitPrice = 0;
+
+        for (const item of rItems) {
+          if (!item || typeof item !== 'object') continue;
+          const itemKey = String(item.plu || '').trim() || String(item.name || '').trim().toUpperCase();
+          if (itemKey !== targetKey) continue;
+
+          matchedCount += 1;
+          const q = Number(item.qty) || 0;
+          const up = Number(item.unitPrice) || 0;
+          const gross = item.total != null ? (Number(item.total) || 0) : Math.round(q * up);
+          const disc = Math.abs(Number(item.discount) || 0);
+          qtySum += q;
+          discSum += disc;
+          itemTotalSum += (gross - disc);
+          if (unitPrice === 0 && up > 0) unitPrice = up;
+        }
+
+        if (matchedCount > 0) {
+          receipts.push({
+            dateKey: dk,
+            tanggal,
+            shift: shiftNo,
+            receiptNumber: r.receiptNumber != null ? r.receiptNumber : (r.receiptIndex != null ? r.receiptIndex : (rIdx + 1)),
+            receiptIndex: r.receiptIndex != null ? r.receiptIndex : (rIdx + 1),
+            time: r.time || '',
+            qty: titanTracker.roundQty(qtySum),
+            unitPrice,
+            discount: discSum,
+            itemTotal: itemTotalSum,
+            finalTotal: r.finalTotal != null ? r.finalTotal : (r.totalBelanja || 0),
+            totalBelanja: r.totalBelanja != null ? r.totalBelanja : (r.finalTotal || 0),
+            potProduk: r.potProduk || 0,
+            potGWP: r.potGWP || 0,
+            discTotStruk: r.discTotStruk || 0,
+            kembali: r.kembali || 0,
+            payments: Array.isArray(r.payments) ? r.payments : [],
+            notes: Array.isArray(r.notes) ? r.notes : [],
+            audit: r.audit || null,
+            rawLines: Array.isArray(r.rawLines) ? r.rawLines : []
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    plu: cleanPlu,
+    name: cleanName,
+    receipts,
+    totalReceipts: receipts.length
+  };
 });
 
 // App Lifecycle

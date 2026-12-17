@@ -54,6 +54,14 @@
   --danger-soft: #fff1f2;
   --danger-border: #fecdd3;
 
+  --amber: #d97706;
+  --amber-text: #b45309;
+  --amber-soft: #fef3c7;
+  --amber-border: #fcd34d;
+
+  --slate-text: #334155;
+  --slate-soft: #e2e8f0;
+
   --chart-grid: #eaecf0;
   --chart-axis: #d0d5dd;
   --chart-label: #667085;
@@ -111,6 +119,14 @@ html[data-theme="dark"] {
   --danger-text: #fda4af;
   --danger-soft: rgba(244, 63, 94, 0.15);
   --danger-border: rgba(244, 63, 94, 0.35);
+
+  --amber: #f59e0b;
+  --amber-text: #fcd34d;
+  --amber-soft: rgba(245, 158, 11, 0.15);
+  --amber-border: rgba(245, 158, 11, 0.35);
+
+  --slate-text: #cbd5e1;
+  --slate-soft: rgba(148, 163, 184, 0.16);
 
   --chart-grid: #262b36;
   --chart-axis: #343b4a;
@@ -407,11 +423,13 @@ html[data-theme="dark"] input[type="date"] {
 
 /* Interactive Table Rows */
 .receipt-row,
-.recap-row {
+.recap-row,
+.titan-row {
   transition: background-color 0.12s ease;
 }
 .receipt-row:hover,
-.recap-row:hover {
+.recap-row:hover,
+.titan-row:hover {
   background-color: var(--surface-subtle);
 }
 
@@ -507,6 +525,8 @@ html[data-theme="dark"] input[type="date"] {
 .xls-th-navy { background-color: #1e3a8a; }
 .xls-th-teal { background-color: #0f766e; }
 .xls-th-violet { background-color: #5b21b6; }
+.xls-th-amber { background-color: #b45309; }
+.xls-th-slate { background-color: #334155; }
 
 .xls-table td {
   padding: 6px 10px;

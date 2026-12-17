@@ -220,6 +220,7 @@ class LogWatcher {
     this.onBlocked = options.onBlocked || null;
     this.onError = options.onError || null;
     this.securityGuard = options.securityGuard || null;
+    this.skipInitialScan = Boolean(options.skipInitialScan);
     this._fsWatcher = null;
     this._debounceTimer = null;
     this._pendingFiles = new Set();
@@ -231,7 +232,7 @@ class LogWatcher {
     if (this._isWatching || !this.watchedFolder || !fs.existsSync(this.watchedFolder)) return;
 
     try {
-      this._fsWatcher = fs.watch(this.watchedFolder, { recursive: false }, (eventType, filename) => {
+      const watchHandler = (eventType, filename) => {
         if (filename) this._pendingFiles.add(filename);
         if (this._debounceTimer) clearTimeout(this._debounceTimer);
 
@@ -239,14 +240,27 @@ class LogWatcher {
           this._debounceTimer = null;
           this._handleDebouncedEvents();
         }, this.debounceMs);
-      });
+      };
+
+      const tryRecursive = process.platform === 'win32' || process.platform === 'darwin';
+      try {
+        this._fsWatcher = fs.watch(this.watchedFolder, { recursive: tryRecursive }, watchHandler);
+      } catch (watchErr) {
+        if (tryRecursive) {
+          this._fsWatcher = fs.watch(this.watchedFolder, { recursive: false }, watchHandler);
+        } else {
+          throw watchErr;
+        }
+      }
 
       this._fsWatcher.on('error', (err) => {
         if (this.onError) this.onError(err);
       });
 
       this._isWatching = true;
-      this.scanOnce();
+      if (!this.skipInitialScan) {
+        this.scanOnce();
+      }
     } catch (err) {
       if (this.onError) this.onError(err);
     }
@@ -307,9 +321,13 @@ function createLogWatcher(options) {
  * @param {Function} [callback] - Function invoked as callback(event, filename)
  * @returns {{ close: Function, stop: Function, instance: LogWatcher }}
  */
-function startWatching(folderPath, callback) {
+function startWatching(folderPath, callback, options = {}) {
   const watcher = new LogWatcher({
     watchedFolder: folderPath,
+    skipInitialScan: Boolean(options && options.skipInitialScan),
+    debounceMs: options && options.debounceMs,
+    securityGuard: options && options.securityGuard,
+    onError: options && options.onError,
     onUpdate: (event) => {
       if (typeof callback === 'function') {
         callback('change', event);
