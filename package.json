@@ -1,6 +1,6 @@
 {
   "name": "omi-pos-analyzer",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "OMI POS Log Analyzer & Shift Reconciliation Desktop App (Strict Receipt-Only Read Mode)",
   "main": "main.js",
   "scripts": {
