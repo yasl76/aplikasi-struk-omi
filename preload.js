@@ -10,7 +10,13 @@ contextBridge.exposeInMainWorld('posAPI', {
   saveTheme: (theme) => ipcRenderer.invoke('pos:save-theme', theme),
   getPeriodRecap: (filter) => ipcRenderer.invoke('pos:get-period-recap', filter),
   exportExcel: (recapData) => ipcRenderer.invoke('pos:export-excel', recapData),
+  getTitanRecap: (filter) => ipcRenderer.invoke('pos:get-titan-recap', filter),
+  exportTitanExcel: (titanRecapData) => ipcRenderer.invoke('pos:export-titan-excel', titanRecapData),
+  getTitanSkuReceipts: (params) => ipcRenderer.invoke('pos:get-titan-sku-receipts', params),
   onFolderChanged: (callback) => {
+    if (typeof callback !== 'function') {
+      return () => {};
+    }
     const handler = (event, data) => callback(data);
     ipcRenderer.on('pos:folder-changed', handler);
     return () => ipcRenderer.removeListener('pos:folder-changed', handler);

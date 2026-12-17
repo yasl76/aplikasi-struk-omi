@@ -82,6 +82,18 @@ const STYLES = {
     alignment: { horizontal: 'left', vertical: 'center', indent: 1 },
     border: { bottom: { style: 'thin', color: { rgb: 'C4B5FD' } } }
   },
+  sectionAmber: {
+    font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: 'B45309' } },
+    fill: { patternType: 'solid', fgColor: { rgb: 'FEF3C7' } },
+    alignment: { horizontal: 'left', vertical: 'center', indent: 1 },
+    border: { bottom: { style: 'thin', color: { rgb: 'FCD34D' } } }
+  },
+  sectionSlate: {
+    font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: '334155' } },
+    fill: { patternType: 'solid', fgColor: { rgb: 'E2E8F0' } },
+    alignment: { horizontal: 'left', vertical: 'center', indent: 1 },
+    border: { bottom: { style: 'thin', color: { rgb: 'CBD5E1' } } }
+  },
   noteRow: {
     font: { name: 'Calibri', sz: 9, italic: true, color: { rgb: '64748B' } },
     alignment: { horizontal: 'left', vertical: 'center' }
@@ -298,13 +310,18 @@ function extractPeriodicData(recapData) {
     const sales = item.totalPenjualan != null ? item.totalPenjualan : (item.totalSales || 0);
     const voucher = item.voucher != null ? item.voucher : 0;
     const denom = (sales + voucher) > 0 ? (sales + voucher) : (sales > 0 ? sales : 0);
-    const parsePct = (val, amt) => {
-      if (val != null && typeof val === 'number') return val > 1 ? val / 100 : val;
+    const parsePct = (val, rawAmt) => {
+      if (denom > 0 && rawAmt != null) {
+        return (Number(rawAmt) || 0) / denom;
+      }
+      if (val != null && typeof val === 'number' && Number.isFinite(val)) {
+        return val / 100;
+      }
       if (typeof val === 'string' && val.includes('%')) {
         const num = parseFloat(val);
         return Number.isNaN(num) ? 0 : num / 100;
       }
-      return denom > 0 ? amt / denom : 0;
+      return denom > 0 ? (Number(rawAmt) || 0) / denom : 0;
     };
 
     return {
@@ -314,11 +331,11 @@ function extractPeriodicData(recapData) {
       penjBersihPOS: item.penjBersihPOS != null ? item.penjBersihPOS : sales,
       totalPenjualan: sales,
       voucher,
-      tunaiPct: parsePct(item.tunaiPct, item.tunai || 0),
-      emoneyPct: parsePct(item.emoneyPct, item.emoneyQris || 0),
-      edcPct: parsePct(item.edcPct, item.edc || 0),
-      kreditPct: parsePct(item.kreditPct, item.kreditAnggota || 0),
-      voucherPct: parsePct(item.voucherPct, voucher)
+      tunaiPct: parsePct(item.tunaiPct, item.tunai),
+      emoneyPct: parsePct(item.emoneyPct, item.emoneyQris),
+      edcPct: parsePct(item.edcPct, item.edc),
+      kreditPct: parsePct(item.kreditPct, item.kreditAnggota),
+      voucherPct: parsePct(item.voucherPct, item.voucher)
     };
   };
 
@@ -967,8 +984,530 @@ async function exportExcel(recapData, outputPath) {
   return outputPath;
 }
 
+const FMT_DECIMAL_QTY = '#,##0.##';
+const FMT_AVG_QTY = '0.00';
+
+/**
+ * Multi-Sheet Styled Excel Exporter for TITAN / TTN (PLU 74*) Outgoing Goods Recap
+ * Generates a professionally styled .xlsx workbook with 3 worksheets:
+ * 1. Rekap Barang TITAN (SKU)
+ * 2. Rekap Harian TITAN
+ * 3. Rekap Periodik TITAN (Mingguan, Bulanan, 3 Bulanan, 6 Bulanan, Tahunan)
+ *
+ * @param {Object} titanRecapData
+ * @param {string} outputPath
+ * @returns {Promise<string>} outputPath
+ */
+async function exportTitanExcel(titanRecapData, outputPath) {
+  if (!titanRecapData) throw new Error('titanRecapData is required for TITAN Excel export');
+  if (!outputPath) throw new Error('outputPath is required for TITAN Excel export');
+
+  const targetDir = path.dirname(outputPath);
+  if (!fs.existsSync(targetDir)) {
+    fs.mkdirSync(targetDir, { recursive: true });
+  }
+
+  const wb = xlsx.utils.book_new();
+  wb.Props = {
+    Title: 'Laporan Rekap Barang Keluar TITAN / TTN (PLU 74*)',
+    Subject: 'TITAN Outgoing Goods Report',
+    Author: 'Titan Eksekutif Mart / OMI POS',
+    Company: 'Titan Eksekutif Mart',
+    CreatedDate: new Date()
+  };
+
+  const timestamp = getReportTimestamp();
+  const periodText = getPeriodString(titanRecapData);
+  const storeName = titanRecapData.storeName || 'TITAN EKSEKUTIF MART (OMI POS)';
+  const totals = titanRecapData.totals || {};
+  const skus = Array.isArray(titanRecapData.skus) ? titanRecapData.skus : [];
+  const daily = Array.isArray(titanRecapData.daily) ? titanRecapData.daily : [];
+  const periodic = titanRecapData.periodic || {};
+
+  // ====================================================
+  // SHEET 1: Rekap Barang TITAN (SKU) (11 cols: A..K)
+  // ====================================================
+  const s1Cols = 11;
+  const s1Headers = [
+    'No',
+    'PLU',
+    'Nama Barang TITAN',
+    'Harga Jual',
+    'Jml Struk',
+    'Total Qty Keluar',
+    'Rata2/Hari',
+    'Omzet Kotor',
+    'Diskon',
+    'Omzet Bersih',
+    '% Porsi TITAN'
+  ];
+
+  const s1Aoa = [
+    [`${storeName} — REKAP BARANG KELUAR TITAN / TTN (PLU 74*)`],
+    ['REKAPITULASI PENJUALAN PER BARANG (SKU TITAN)'],
+    [`Periode: ${periodText}  |  Dicetak: ${timestamp}  |  Mode: 100% Offline Read-Only`],
+    [],
+    s1Headers
+  ];
+
+  const hasSkus = skus.length > 0;
+  const s1StartRow = 5;
+  const totalTitanNet = totals.netSales != null
+    ? totals.netSales
+    : skus.reduce((acc, s) => acc + (Number(s.netSales) || 0), 0);
+
+  let sumTxCount = 0;
+  let sumQtyOut = 0;
+  let sumGross = 0;
+  let sumDisc = 0;
+  let sumNet = 0;
+
+  if (hasSkus) {
+    skus.forEach((sku, idx) => {
+      const price = Number(sku.lastPrice ?? sku.maxPrice ?? sku.minPrice ?? 0) || 0;
+      const txCount = Number(sku.txCount) || 0;
+      const qtyOut = Number(sku.qtyOut) || 0;
+      const avgQty = Number(sku.avgQtyPerDay) || 0;
+      const gross = Number(sku.grossSales) || 0;
+      const disc = Number(sku.itemDiscount) || 0;
+      const net = Number(sku.netSales) || 0;
+      const shareRatio = totalTitanNet > 0 ? net / totalTitanNet : 0;
+
+      sumTxCount += txCount;
+      sumQtyOut += qtyOut;
+      sumGross += gross;
+      sumDisc += disc;
+      sumNet += net;
+
+      s1Aoa.push([
+        idx + 1,
+        sku.plu || '-',
+        sku.name || '-',
+        price,
+        txCount,
+        qtyOut,
+        avgQty,
+        gross,
+        disc,
+        net,
+        shareRatio
+      ]);
+    });
+  } else {
+    s1Aoa.push(['-', '-', 'Belum ada transaksi barang TITAN', 0, 0, 0, 0, 0, 0, 0, 0]);
+  }
+
+  sumQtyOut = Math.round(sumQtyOut * 1000) / 1000;
+  const s1EndRow = s1StartRow + (hasSkus ? skus.length : 1);
+  const grandAvgQty = Number(totals.avgQtyPerDay) || 0;
+  s1Aoa.push([
+    'GRAND TOTAL',
+    '',
+    '',
+    '',
+    sumTxCount,
+    sumQtyOut,
+    grandAvgQty,
+    sumGross,
+    sumDisc,
+    sumNet,
+    hasSkus ? 1 : 0
+  ]);
+
+  const wsSku = xlsx.utils.aoa_to_sheet(s1Aoa);
+  styleBannerRows(wsSku, s1Cols);
+  for (let c = 0; c < s1Cols; c++) {
+    const hAlign = (c === 0 || c === 1 || c === 4) ? 'center' : (c === 2 ? 'left' : 'right');
+    setCellStyle(wsSku, 4, c, makeHeaderStyle('1E3A8A', hAlign));
+  }
+
+  for (let r = s1StartRow; r < s1EndRow; r++) {
+    const zebra = (r - s1StartRow) % 2 === 1;
+    const rowArr = s1Aoa[r];
+    for (let c = 0; c < s1Cols; c++) {
+      const addr = xlsx.utils.encode_cell({ r, c });
+      const cell = wsSku[addr];
+      const val = rowArr[c];
+      let st;
+      if (c === 0 || c === 1) {
+        st = makeDataStyle({ zebra, horiz: 'center', bold: c === 1 });
+      } else if (c === 2) {
+        st = makeDataStyle({ zebra, horiz: 'left', bold: true });
+      } else if (c === 4) {
+        if (cell && typeof cell.v === 'number') cell.z = FMT_INTEGER;
+        st = makeDataStyle({ zebra, horiz: 'center' });
+      } else if (c === 5) {
+        if (cell && typeof cell.v === 'number') cell.z = Number.isInteger(val) ? FMT_INTEGER : FMT_DECIMAL_QTY;
+        st = makeDataStyle({ zebra, horiz: 'right', bold: true, colorRgb: '1E3A8A' });
+      } else if (c === 6) {
+        if (cell && typeof cell.v === 'number') cell.z = FMT_AVG_QTY;
+        st = makeDataStyle({ zebra, horiz: 'right' });
+      } else if (c === 10) {
+        if (cell && typeof cell.v === 'number') cell.z = FMT_PERCENT;
+        st = makeDataStyle({ zebra, horiz: 'right', bold: true, colorRgb: '0F766E' });
+      } else {
+        if (cell && typeof cell.v === 'number') cell.z = FMT_CURRENCY;
+        const colorRgb = (c === 8 && val > 0) ? 'BE123C' : '101828';
+        st = makeDataStyle({ zebra, horiz: 'right', bold: c === 9, colorRgb });
+      }
+      setCellStyle(wsSku, r, c, st);
+    }
+  }
+
+  const s1GrandIdx = s1EndRow;
+  const s1GrandExcel = s1GrandIdx + 1;
+  const s1FirstExcel = s1StartRow + 1;
+  const s1LastExcel = s1EndRow;
+
+  for (let c = 0; c < s1Cols; c++) {
+    const colLetter = xlsx.utils.encode_col(c);
+    const addr = `${colLetter}${s1GrandExcel}`;
+    if (hasSkus && (c === 4 || c === 5 || c === 7 || c === 8 || c === 9)) {
+      const zFmt = c === 4
+        ? FMT_INTEGER
+        : (c === 5 ? (Number.isInteger(sumQtyOut) ? FMT_INTEGER : FMT_DECIMAL_QTY) : FMT_CURRENCY);
+      wsSku[addr] = {
+        t: 'n',
+        f: `SUM(${colLetter}${s1FirstExcel}:${colLetter}${s1LastExcel})`,
+        v: c === 4 ? sumTxCount : (c === 5 ? sumQtyOut : (c === 7 ? sumGross : (c === 8 ? sumDisc : sumNet))),
+        z: zFmt
+      };
+    } else if (c === 6 && wsSku[addr]) {
+      wsSku[addr].z = FMT_AVG_QTY;
+    } else if (c === 10 && wsSku[addr]) {
+      wsSku[addr].z = FMT_PERCENT;
+    }
+    const hAlign = c <= 2 ? (c === 0 ? 'center' : 'left') : (c === 4 ? 'center' : 'right');
+    const colorRgb = c === 0 ? '1E3A8A' : (c === 8 ? 'BE123C' : '0F172A');
+    setCellStyle(wsSku, s1GrandIdx, c, makeTotalStyle({ horiz: hAlign, colorRgb }));
+  }
+
+  wsSku['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: s1Cols - 1 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: s1Cols - 1 } },
+    { s: { r: 2, c: 0 }, e: { r: 2, c: s1Cols - 1 } },
+    { s: { r: s1GrandIdx, c: 0 }, e: { r: s1GrandIdx, c: 2 } }
+  ];
+  const s1RowHeights = [{ hpt: 28 }, { hpt: 22 }, { hpt: 18 }, { hpt: 8 }, { hpt: 28 }];
+  for (let r = s1StartRow; r < s1EndRow; r++) s1RowHeights.push({ hpt: 20 });
+  s1RowHeights.push({ hpt: 24 });
+  wsSku['!rows'] = s1RowHeights;
+  wsSku['!views'] = [{ showGridLines: true, state: 'frozen', ySplit: 5, activePane: 'bottomLeft' }];
+  applyColumnWidths(wsSku);
+  xlsx.utils.book_append_sheet(wb, wsSku, 'Rekap Barang TITAN (SKU)');
+
+  // ====================================================
+  // SHEET 2: Rekap Harian TITAN (9 cols: A..I)
+  // ====================================================
+  const s2Cols = 9;
+  const s2Headers = [
+    'Tanggal',
+    'Shift',
+    'SKU Terjual',
+    'Qty Keluar',
+    'Omzet Kotor',
+    'Diskon',
+    'Omzet Bersih TITAN',
+    'Total Omzet Toko',
+    '% Kontribusi Toko'
+  ];
+
+  const s2Aoa = [
+    [`${storeName} — REKAP BARANG KELUAR TITAN / TTN (PLU 74*)`],
+    ['REKAPITULASI PENJUALAN HARIAN BARANG TITAN'],
+    [`Periode: ${periodText}  |  Dicetak: ${timestamp}`],
+    [],
+    s2Headers
+  ];
+
+  const hasDaily = daily.length > 0;
+  const s2StartRow = 5;
+  const s2Sums = new Array(s2Cols).fill(0);
+
+  if (hasDaily) {
+    for (const d of daily) {
+      const shiftCount = Number(d.shiftCount) || 0;
+      const skusSold = Number(d.totalSkusSold) || 0;
+      const qtyOut = Number(d.totalQtyOut) || 0;
+      const gross = Number(d.grossSales) || 0;
+      const disc = Number(d.totalDiscount) || 0;
+      const net = Number(d.netSales) || 0;
+      const storeSales = Number(d.storeTotalSales) || 0;
+      const shareRatio = storeSales > 0 ? net / storeSales : 0;
+
+      const row = [d.tanggal || '', shiftCount, skusSold, qtyOut, gross, disc, net, storeSales, shareRatio];
+      for (let c = 1; c <= 7; c++) s2Sums[c] += row[c];
+      s2Aoa.push(row);
+    }
+  } else {
+    s2Aoa.push(['Belum ada data', 0, 0, 0, 0, 0, 0, 0, 0]);
+  }
+
+  s2Sums[3] = Math.round(s2Sums[3] * 1000) / 1000;
+  const s2EndRow = s2StartRow + (hasDaily ? daily.length : 1);
+  const grandShareRatio = s2Sums[7] > 0 ? s2Sums[6] / s2Sums[7] : 0;
+  s2Aoa.push([
+    'GRAND TOTAL',
+    s2Sums[1], s2Sums[2], s2Sums[3], s2Sums[4], s2Sums[5], s2Sums[6], s2Sums[7],
+    grandShareRatio
+  ]);
+
+  const wsDaily = xlsx.utils.aoa_to_sheet(s2Aoa);
+  styleBannerRows(wsDaily, s2Cols);
+  for (let c = 0; c < s2Cols; c++) {
+    const hAlign = (c === 0 || c === 1 || c === 2) ? 'center' : 'right';
+    setCellStyle(wsDaily, 4, c, makeHeaderStyle('0F766E', hAlign));
+  }
+
+  for (let r = s2StartRow; r < s2EndRow; r++) {
+    const zebra = (r - s2StartRow) % 2 === 1;
+    const rowArr = s2Aoa[r];
+    for (let c = 0; c < s2Cols; c++) {
+      const addr = xlsx.utils.encode_cell({ r, c });
+      const cell = wsDaily[addr];
+      const val = rowArr[c];
+      let st;
+      if (c === 0) {
+        st = makeDataStyle({ zebra, horiz: 'center', bold: true });
+      } else if (c === 1 || c === 2) {
+        if (cell && typeof cell.v === 'number') cell.z = FMT_INTEGER;
+        st = makeDataStyle({ zebra, horiz: 'center' });
+      } else if (c === 3) {
+        if (cell && typeof cell.v === 'number') cell.z = Number.isInteger(val) ? FMT_INTEGER : FMT_DECIMAL_QTY;
+        st = makeDataStyle({ zebra, horiz: 'right', bold: true, colorRgb: '1E3A8A' });
+      } else if (c === 8) {
+        if (cell && typeof cell.v === 'number') cell.z = FMT_PERCENT;
+        st = makeDataStyle({ zebra, horiz: 'right', bold: true, colorRgb: '0F766E' });
+      } else {
+        if (cell && typeof cell.v === 'number') cell.z = FMT_CURRENCY;
+        const colorRgb = (c === 5 && val > 0) ? 'BE123C' : '101828';
+        st = makeDataStyle({ zebra, horiz: 'right', bold: c === 6, colorRgb });
+      }
+      setCellStyle(wsDaily, r, c, st);
+    }
+  }
+
+  const s2GrandIdx = s2EndRow;
+  const s2GrandExcel = s2GrandIdx + 1;
+  const s2FirstExcel = s2StartRow + 1;
+  const s2LastExcel = s2EndRow;
+
+  for (let c = 0; c < s2Cols; c++) {
+    const colLetter = xlsx.utils.encode_col(c);
+    const addr = `${colLetter}${s2GrandExcel}`;
+    if (hasDaily && c >= 1 && c <= 7) {
+      const zFmt = (c === 1 || c === 2)
+        ? FMT_INTEGER
+        : (c === 3 ? (Number.isInteger(s2Sums[3]) ? FMT_INTEGER : FMT_DECIMAL_QTY) : FMT_CURRENCY);
+      wsDaily[addr] = {
+        t: 'n',
+        f: `SUM(${colLetter}${s2FirstExcel}:${colLetter}${s2LastExcel})`,
+        v: s2Sums[c],
+        z: zFmt
+      };
+    } else if (hasDaily && c === 8) {
+      wsDaily[addr] = {
+        t: 'n',
+        f: `IF(H${s2GrandExcel}>0,G${s2GrandExcel}/H${s2GrandExcel},0)`,
+        v: grandShareRatio,
+        z: FMT_PERCENT
+      };
+    } else if (c === 8 && wsDaily[addr]) {
+      wsDaily[addr].z = FMT_PERCENT;
+    }
+    const hAlign = (c === 0 || c === 1 || c === 2) ? 'center' : 'right';
+    const colorRgb = c === 0 ? '0F766E' : (c === 5 ? 'BE123C' : '0F172A');
+    setCellStyle(wsDaily, s2GrandIdx, c, makeTotalStyle({ horiz: hAlign, colorRgb, fillRgb: 'CCFBF1' }));
+  }
+
+  wsDaily['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: s2Cols - 1 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: s2Cols - 1 } },
+    { s: { r: 2, c: 0 }, e: { r: 2, c: s2Cols - 1 } }
+  ];
+  const s2RowHeights = [{ hpt: 28 }, { hpt: 22 }, { hpt: 18 }, { hpt: 8 }, { hpt: 28 }];
+  for (let r = s2StartRow; r < s2EndRow; r++) s2RowHeights.push({ hpt: 20 });
+  s2RowHeights.push({ hpt: 24 });
+  wsDaily['!rows'] = s2RowHeights;
+  wsDaily['!views'] = [{ showGridLines: true, state: 'frozen', ySplit: 5, activePane: 'bottomLeft' }];
+  applyColumnWidths(wsDaily);
+  xlsx.utils.book_append_sheet(wb, wsDaily, 'Rekap Harian TITAN');
+
+  // ====================================================
+  // SHEET 3: Rekap Periodik TITAN (9 cols: A..I)
+  // ====================================================
+  const s3Cols = 9;
+  const s3Headers = [
+    'Tipe Periode',
+    'Periode',
+    'Hari',
+    'SKU Terjual',
+    'Qty Keluar',
+    'Omzet Kotor',
+    'Diskon',
+    'Omzet Bersih TITAN',
+    '% Kontribusi Toko'
+  ];
+
+  const s3Aoa = [
+    [`${storeName} — REKAP BARANG KELUAR TITAN / TTN (PLU 74*)`],
+    ['REKAPITULASI PERIODIK BARANG KELUAR TITAN (MINGGUAN S/D TAHUNAN)'],
+    [`Periode: ${periodText}  |  Dicetak: ${timestamp}`],
+    []
+  ];
+
+  const s3MetaRows = [];
+  const appendTitanPeriodicBlock = (sectionTitle, typeLabel, totalLabel, rows, sectionStyle, headerBg, totalFillRgb) => {
+    const safeRows = Array.isArray(rows) ? rows : [];
+    const titleIdx = s3Aoa.length;
+    s3Aoa.push([sectionTitle]);
+    const headerIdx = s3Aoa.length;
+    s3Aoa.push(s3Headers);
+    const dataStart = s3Aoa.length;
+
+    let sumDays = 0;
+    let sumSkus = 0;
+    let sumQty = 0;
+    let sumGross = 0;
+    let sumDisc = 0;
+    let sumNet = 0;
+    let sumStore = 0;
+
+    if (safeRows.length > 0) {
+      for (const r of safeRows) {
+        const days = Number(r.days) || 0;
+        const skusSold = Number(r.totalSkusSold) || 0;
+        const qtyOut = Number(r.totalQtyOut) || 0;
+        const gross = Number(r.grossSales) || 0;
+        const disc = Number(r.totalDiscount) || 0;
+        const net = Number(r.netSales) || 0;
+        const storeSales = Number(r.storeTotalSales) || 0;
+        const shareRatio = storeSales > 0
+          ? net / storeSales
+          : (r.titanSharePct != null ? (Number(r.titanSharePct) || 0) / 100 : 0);
+
+        sumDays += days;
+        sumSkus += skusSold;
+        sumQty += qtyOut;
+        sumGross += gross;
+        sumDisc += disc;
+        sumNet += net;
+        sumStore += storeSales;
+
+        s3Aoa.push([
+          typeLabel,
+          r.period || '-',
+          days,
+          skusSold,
+          qtyOut,
+          gross,
+          disc,
+          net,
+          shareRatio
+        ]);
+      }
+      sumQty = Math.round(sumQty * 1000) / 1000;
+      const dataEnd = s3Aoa.length;
+      const totalIdx = s3Aoa.length;
+      const totalShare = sumStore > 0
+        ? sumNet / sumStore
+        : (totals.titanSharePct != null ? (Number(totals.titanSharePct) || 0) / 100 : 0);
+      const uniqueSkusTotal = totals.totalSkus != null ? Number(totals.totalSkus) : sumSkus;
+
+      s3Aoa.push([
+        totalLabel,
+        `Semua ${typeLabel}`,
+        sumDays,
+        uniqueSkusTotal,
+        sumQty,
+        sumGross,
+        sumDisc,
+        sumNet,
+        totalShare
+      ]);
+      s3MetaRows.push({ titleIdx, headerIdx, dataStart, dataEnd, totalIdx, sectionStyle, headerBg, totalFillRgb });
+    } else {
+      s3Aoa.push([typeLabel, 'Belum ada data', 0, 0, 0, 0, 0, 0, 0]);
+      s3MetaRows.push({ titleIdx, headerIdx, dataStart, dataEnd: dataStart + 1, totalIdx: -1, sectionStyle, headerBg, totalFillRgb });
+    }
+    s3Aoa.push([]);
+  };
+
+  appendTitanPeriodicBlock('TABEL 1: REKAP BARANG KELUAR MINGGUAN', 'Mingguan', 'TOTAL MINGGUAN', periodic.weekly, STYLES.sectionBlue, '1E3A8A', 'DBEAFE');
+  appendTitanPeriodicBlock('TABEL 2: REKAP BARANG KELUAR BULANAN', 'Bulanan', 'TOTAL BULANAN', periodic.monthly, STYLES.sectionTeal, '0F766E', 'CCFBF1');
+  appendTitanPeriodicBlock('TABEL 3: REKAP BARANG KELUAR 3 BULANAN (KUARTAL)', '3 Bulanan', 'TOTAL 3 BULANAN', periodic.quarterly, STYLES.sectionViolet, '5B21B6', 'EDE9FE');
+  appendTitanPeriodicBlock('TABEL 4: REKAP BARANG KELUAR 6 BULANAN (SEMESTER)', '6 Bulanan', 'TOTAL 6 BULANAN', periodic.semiannual, STYLES.sectionAmber, 'B45309', 'FEF3C7');
+  appendTitanPeriodicBlock('TABEL 5: REKAP BARANG KELUAR TAHUNAN', 'Tahunan', 'TOTAL TAHUNAN', periodic.yearly, STYLES.sectionSlate, '334155', 'E2E8F0');
+
+  const wsPeriodic = xlsx.utils.aoa_to_sheet(s3Aoa);
+  styleBannerRows(wsPeriodic, s3Cols);
+
+  const s3Merges = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: s3Cols - 1 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: s3Cols - 1 } },
+    { s: { r: 2, c: 0 }, e: { r: 2, c: s3Cols - 1 } }
+  ];
+
+  for (const meta of s3MetaRows) {
+    s3Merges.push({ s: { r: meta.titleIdx, c: 0 }, e: { r: meta.titleIdx, c: s3Cols - 1 } });
+    styleRowRange(wsPeriodic, meta.titleIdx, s3Cols, meta.sectionStyle);
+    for (let c = 0; c < s3Cols; c++) {
+      const hAlign = c <= 1 ? 'left' : (c <= 3 ? 'center' : 'right');
+      setCellStyle(wsPeriodic, meta.headerIdx, c, makeHeaderStyle(meta.headerBg, hAlign));
+    }
+    for (let r = meta.dataStart; r < meta.dataEnd; r++) {
+      const zebra = (r - meta.dataStart) % 2 === 1;
+      for (let c = 0; c < s3Cols; c++) {
+        const cell = wsPeriodic[xlsx.utils.encode_cell({ r, c })];
+        if (cell && typeof cell.v === 'number') {
+          if (c === 2 || c === 3) cell.z = FMT_INTEGER;
+          else if (c === 4) cell.z = Number.isInteger(cell.v) ? FMT_INTEGER : FMT_DECIMAL_QTY;
+          else if (c >= 5 && c <= 7) cell.z = FMT_CURRENCY;
+          else if (c === 8) cell.z = FMT_PERCENT;
+        }
+        const hAlign = c <= 1 ? 'left' : (c <= 3 ? 'center' : 'right');
+        const bold = c === 1 || c === 7;
+        const colorRgb = (c === 6 && cell && cell.v > 0) ? 'BE123C' : (c === 8 ? '0F766E' : '101828');
+        setCellStyle(wsPeriodic, r, c, makeDataStyle({ zebra, horiz: hAlign, bold, colorRgb }));
+      }
+    }
+    if (meta.totalIdx >= 0) {
+      for (let c = 0; c < s3Cols; c++) {
+        const cell = wsPeriodic[xlsx.utils.encode_cell({ r: meta.totalIdx, c })];
+        if (cell && typeof cell.v === 'number') {
+          if (c === 2 || c === 3) cell.z = FMT_INTEGER;
+          else if (c === 4) cell.z = Number.isInteger(cell.v) ? FMT_INTEGER : FMT_DECIMAL_QTY;
+          else if (c >= 5 && c <= 7) cell.z = FMT_CURRENCY;
+          else if (c === 8) cell.z = FMT_PERCENT;
+        }
+        const hAlign = c <= 1 ? 'left' : (c <= 3 ? 'center' : 'right');
+        setCellStyle(wsPeriodic, meta.totalIdx, c, makeTotalStyle({ horiz: hAlign, fillRgb: meta.totalFillRgb }));
+      }
+    }
+  }
+
+  wsPeriodic['!merges'] = s3Merges;
+  wsPeriodic['!rows'] = s3Aoa.map((row, idx) => {
+    if (idx === 0) return { hpt: 28 };
+    if (idx === 1) return { hpt: 22 };
+    if (idx === 2) return { hpt: 18 };
+    if (row.length === 0) return { hpt: 10 };
+    if (s3MetaRows.some(m => m.titleIdx === idx)) return { hpt: 22 };
+    if (s3MetaRows.some(m => m.headerIdx === idx)) return { hpt: 26 };
+    if (s3MetaRows.some(m => m.totalIdx === idx)) return { hpt: 24 };
+    return { hpt: 20 };
+  });
+  wsPeriodic['!views'] = [{ showGridLines: true, state: 'frozen', ySplit: 6, activePane: 'bottomLeft' }];
+  applyColumnWidths(wsPeriodic);
+  xlsx.utils.book_append_sheet(wb, wsPeriodic, 'Rekap Periodik TITAN');
+
+  xlsx.writeFile(wb, outputPath);
+  return outputPath;
+}
+
 module.exports = {
   exportExcel,
   exportMultiSheetExcel: exportExcel,
-  generateExcelWorkbook: exportExcel
+  generateExcelWorkbook: exportExcel,
+  exportTitanExcel
 };
