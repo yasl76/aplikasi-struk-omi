@@ -145,7 +145,8 @@ class TestRunner {
       'Tier 3: Cross-Feature Combinations (6 Tests)',
       'Tier 4: Real-World Acceptance Benchmarks (5 Tests)',
       'Tier 5: Voucher, Multi-Shift, Auto-Audit, Chart & Styled Excel (10 Tests)',
-      'Tier 6: Date Validation, Excel Preview & 500-File Store-Scale (6 Tests)'
+      'Tier 6: Date Validation, Excel Preview & 500-File Store-Scale (6 Tests)',
+      'Tier 7: Rekap Barang Keluar TITAN / TTN (PLU 74*) & Bug Audit Regressions (7 Tests)'
     ];
 
     for (const tier of tiers) {
@@ -2311,6 +2312,403 @@ runner.register(T6, 'T6_S06_MAIN_GUARD_AND_CACHE_HOOKS', 'Verifies main.js has R
   assert.ok(mainSrc.includes('pos_history_cache.json'), 'main.js must persist incremental history cache');
   assert.ok(mainSrc.includes('cachedFolderScan'), 'main.js must memoize directory scan results');
   assert.ok(mainSrc.includes('buildSuggestedExcelFilename'), 'main.js must build descriptive default .xlsx filenames');
+});
+
+// ============================================================================
+// Tier 7: Rekap Barang Keluar TITAN / TTN (PLU 74*) & Bug Audit Regressions (7 Tests)
+// ============================================================================
+
+const T7 = 'Tier 7: Rekap Barang Keluar TITAN / TTN (PLU 74*) & Bug Audit Regressions (7 Tests)';
+
+// T7_T01: PLU 74* detection, typo SKUs, TTN/TITAN fallbacks, and non-74 rejection
+runner.register(T7, 'T7_T01_DETECT_PLU74_AND_TYPO', 'isTitanItem captures 74*, typo SKUs, TTN/TITAN names and rejects non-74 items', async () => {
+  const tracker = safeRequire('src/core/titanTracker.js');
+  assert.strictEqual(typeof tracker.isTitanItem, 'function', 'titanTracker must export isTitanItem');
+
+  // Positive cases: PLU 74*, known typo SKUs, and TITAN/TTN fallback names
+  assert.strictEqual(tracker.isTitanItem({ plu: '7401200', name: 'TITAN BUTTER COOKIES' }), true);
+  assert.strictEqual(tracker.isTitanItem({ plu: '7401910', name: 'PALETAS COCONUT PRESTIGE' }), true);
+  assert.strictEqual(tracker.isTitanItem({ plu: '7400390', name: 'TITA PROTAPE' }), true);
+  assert.strictEqual(tracker.isTitanItem({ plu: '  7499999 ', name: 'PRODUK BARU' }), true);
+  assert.strictEqual(tracker.isTitanItem({ plu: '', name: 'TTN CRISPY CHIPS 100G' }), true);
+  assert.strictEqual(tracker.isTitanItem({ plu: '8800123', name: 'SNACK TITAN PREMIUM' }), true);
+
+  // Negative cases: non-74 PLU containing '74' mid-string, empty/null/non-object
+  assert.strictEqual(tracker.isTitanItem({ plu: '1074001', name: 'AQUA 600ML' }), false);
+  assert.strictEqual(tracker.isTitanItem({ plu: '2001234', name: 'ROTI TAWAR GANDUM' }), false);
+  assert.strictEqual(tracker.isTitanItem({ plu: '', name: 'TITANIC DVD' }), false);
+  assert.strictEqual(tracker.isTitanItem(null), false);
+  assert.strictEqual(tracker.isTitanItem(undefined), false);
+});
+
+// T7_T02: Daily TITAN sales extraction with item discounts, unique txCount, and store turnover share
+runner.register(T7, 'T7_T02_EXTRACT_DAILY_TITAN_SALES', 'extractTitanDayFromShifts computes qtyOut, grossSales, itemDiscount, netSales, storeTotalSales, titanSharePct', async () => {
+  const tracker = safeRequire('src/core/titanTracker.js');
+  assert.strictEqual(typeof tracker.extractTitanDayFromShifts, 'function', 'titanTracker must export extractTitanDayFromShifts');
+
+  const syntheticShifts = [
+    {
+      shift: 1,
+      tanggal: '15-12-2026',
+      dateKey: '20261215',
+      receipts: [
+        {
+          receiptNumber: 101,
+          time: '08:15:00',
+          finalTotal: 85000,
+          items: [
+            // Same SKU split across 2 lines in 1 receipt -> txCount for 7401910 from this receipt must be 1
+            { plu: '7401910', name: 'PALETAS COCONUT PRESTIGE', qty: 2, unitPrice: 25000, discount: 5000, total: 50000 },
+            { plu: '7401910', name: 'PALETAS COCONUT PRESTIGE', qty: 1, unitPrice: 25000, discount: 0, total: 25000 },
+            { plu: '1074001', name: 'AQUA 600ML', qty: 3, unitPrice: 5000, discount: 0, total: 15000 }
+          ]
+        },
+        {
+          receiptNumber: 102,
+          time: '09:30:00',
+          finalTotal: 30000,
+          items: [
+            { plu: '7400390', name: 'TITA PROTAPE', qty: 2, unitPrice: 15000, discount: 0, total: 30000 }
+          ]
+        }
+      ]
+    },
+    {
+      shift: 2,
+      tanggal: '15-12-2026',
+      dateKey: '20261215',
+      receipts: [
+        {
+          receiptNumber: 201,
+          time: '16:10:00',
+          finalTotal: 43000,
+          items: [
+            { plu: '7401910', name: 'PALETAS COCONUT PRESTIGE', qty: 1, unitPrice: 25000, discount: 2000, total: 25000 },
+            { plu: '', name: 'TTN WAFER ROLL', qty: 1, unitPrice: 20000, discount: 0, total: 20000 }
+          ]
+        }
+      ]
+    }
+  ];
+
+  const day = tracker.extractTitanDayFromShifts(syntheticShifts, '20261215', '15-12-2026');
+  assert.strictEqual(day.summary.dateKey, '20261215');
+  assert.strictEqual(day.summary.tanggal, '15-12-2026');
+  assert.strictEqual(day.summary.shiftCount, 2);
+  assert.strictEqual(day.summary.totalSkusSold, 3);
+  assert.strictEqual(day.summary.totalTxLines, 5);
+  assert.strictEqual(day.summary.totalQtyOut, 7);
+  assert.strictEqual(day.summary.grossSales, 150000);
+  assert.strictEqual(day.summary.totalDiscount, 7000);
+  assert.strictEqual(day.summary.netSales, 143000);
+  assert.strictEqual(day.summary.storeTotalSales, 158000);
+  assert.strictEqual(day.summary.titanSharePct, Math.round((143000 / 158000) * 1000) / 10);
+
+  // Top SKU must be 7401910 with unique txCount = 2 (receipts #101 and #201)
+  const topSku = day.items[0];
+  assert.strictEqual(topSku.plu, '7401910');
+  assert.strictEqual(topSku.qtyOut, 4);
+  assert.strictEqual(topSku.txCount, 2);
+  assert.strictEqual(topSku.grossSales, 100000);
+  assert.strictEqual(topSku.itemDiscount, 7000);
+  assert.strictEqual(topSku.netSales, 93000);
+});
+
+// T7_T03: 6 Periodic buckets, Top SKU order, and UI preset/chart pure helpers
+runner.register(T7, 'T7_T03_PERIOD_BUCKETS_ALL_6_RANGES', 'aggregateTitanRecap builds daily + 5 periodic buckets and UI helpers handle presets/clamping/charts', async () => {
+  const tracker = safeRequire('src/core/titanTracker.js');
+  const app = safeRequire('src/ui/app.js');
+
+  const dayEntries = [
+    tracker.extractTitanDayFromShifts([{
+      shift: 1,
+      receipts: [{ receiptNumber: 1, finalTotal: 100000, items: [{ plu: '7400001', name: 'TITAN ITEM A', qty: 2, unitPrice: 25000, discount: 0, total: 50000 }] }]
+    }], '20260226', '26-02-2026'),
+    tracker.extractTitanDayFromShifts([{
+      shift: 1,
+      receipts: [{ receiptNumber: 1, finalTotal: 200000, items: [{ plu: '7400002', name: 'TITAN ITEM B', qty: 5, unitPrice: 20000, discount: 0, total: 100000 }] }]
+    }], '20260718', '18-07-2026'),
+    tracker.extractTitanDayFromShifts([{
+      shift: 1,
+      receipts: [{ receiptNumber: 1, finalTotal: 300000, items: [{ plu: '7400002', name: 'TITAN ITEM B', qty: 4, unitPrice: 20000, discount: 5000, total: 80000 }] }]
+    }], '20270110', '10-01-2027')
+  ];
+
+  const recap = tracker.aggregateTitanRecap(dayEntries);
+  assert.strictEqual(recap.daily.length, 3);
+  assert.strictEqual(recap.periodic.weekly.length, 3);
+  assert.strictEqual(recap.periodic.monthly.length, 3);
+  assert.strictEqual(recap.periodic.quarterly.length, 3, 'Must cover Q1 2026, Q3 2026, Q1 2027');
+  assert.strictEqual(recap.periodic.semiannual.length, 3, 'Must cover S1 2026, S2 2026, S1 2027');
+  assert.strictEqual(recap.periodic.yearly.length, 2, 'Must cover 2026 and 2027');
+
+  assert.strictEqual(recap.totals.totalQtyOut, 11);
+  assert.strictEqual(recap.totals.netSales, 225000);
+  assert.strictEqual(recap.totals.topSku.plu, '7400002');
+  assert.strictEqual(recap.totals.topSku.netSales, 175000);
+
+  // Filtered range check
+  const filtered2026 = tracker.aggregateTitanRecap(dayEntries, { startDate: '2026-01-01', endDate: '2026-12-31' });
+  assert.strictEqual(filtered2026.daily.length, 2);
+  assert.strictEqual(filtered2026.periodic.yearly.length, 1);
+
+  // UI helpers: computeTitanPresetRange (inclusive 7D & month-end clamping) + aggregateTitanChartData (all 6)
+  assert.strictEqual(typeof app.computeTitanPresetRange, 'function');
+  assert.strictEqual(typeof app.aggregateTitanChartData, 'function');
+
+  const r7d = app.computeTitanPresetRange('7d', ['20260301', '20260320']);
+  assert.deepStrictEqual(r7d, { startDate: '2026-03-14', endDate: '2026-03-20' }, '7D preset must span 7 inclusive days');
+
+  const rClamp = app.computeTitanPresetRange('1m', ['20260101', '20260331']);
+  assert.deepStrictEqual(rClamp, { startDate: '2026-02-28', endDate: '2026-03-31' }, '2026-03-31 minus 1M must clamp to 2026-02-28');
+
+  const rToday = app.computeTitanPresetRange('today', ['20260301', '20260331']);
+  assert.deepStrictEqual(rToday, { startDate: '2026-03-31', endDate: '2026-03-31' });
+
+  const rAll = app.computeTitanPresetRange('all', ['20260301', '20260331']);
+  assert.deepStrictEqual(rAll, { startDate: '', endDate: '' });
+
+  for (const gran of ['daily', 'weekly', 'monthly', 'quarterly', 'semiannual', 'yearly']) {
+    const series = app.aggregateTitanChartData(recap, gran);
+    assert.ok(Array.isArray(series) && series.length > 0, `aggregateTitanChartData must return points for ${gran}`);
+  }
+});
+
+// T7_T04: TITAN 3-sheet styled Excel export + OpenXML styles verification
+runner.register(T7, 'T7_T04_TITAN_EXCEL_3_SHEETS_STYLED', 'exportTitanExcel generates 3 styled sheets with weighted % formula and xl/styles.xml', async () => {
+  const tracker = safeRequire('src/core/titanTracker.js');
+  const exporter = safeRequire('src/core/excelExporter.js');
+  assert.strictEqual(typeof exporter.exportTitanExcel, 'function', 'excelExporter must export exportTitanExcel');
+
+  const outputPath = path.join(__dirname, 'test', 'fixtures', 'generated_reports', 'test_t7_titan_styled.xlsx');
+  if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath);
+
+  const day1 = tracker.extractTitanDayFromShifts([{
+    shift: 1,
+    receipts: [
+      { receiptNumber: 1, finalTotal: 120000, items: [{ plu: '7401910', name: 'PALETAS COCONUT PRESTIGE', qty: 3, unitPrice: 25000, discount: 5000, total: 75000 }] }
+    ]
+  }], '20260301', '01-03-2026');
+  const day2 = tracker.extractTitanDayFromShifts([{
+    shift: 2,
+    receipts: [
+      { receiptNumber: 2, finalTotal: 200000, items: [{ plu: '7400390', name: 'TITA PROTAPE', qty: 4, unitPrice: 15000, discount: 0, total: 60000 }] }
+    ]
+  }], '20260718', '18-07-2026');
+
+  const titanRecap = tracker.aggregateTitanRecap([day1, day2], { startDate: '2026-03-01', endDate: '2026-07-18' });
+
+  try {
+    await exporter.exportTitanExcel(titanRecap, outputPath);
+    assert.ok(fs.existsSync(outputPath), 'TITAN Excel file must exist');
+
+    const wb = xlsx.readFile(outputPath);
+    assert.deepStrictEqual(
+      wb.SheetNames,
+      ['Rekap Barang TITAN (SKU)', 'Rekap Harian TITAN', 'Rekap Periodik TITAN'],
+      'TITAN workbook must contain exact 3 sheets'
+    );
+
+    // Check Sheet 2 weighted % formula on GRAND TOTAL row (col I)
+    const wsDaily = wb.Sheets['Rekap Harian TITAN'];
+    const grandCell = Object.entries(wsDaily).find(([addr, cell]) => /^I\d+$/.test(addr) && cell && typeof cell.f === 'string');
+    assert.ok(grandCell, 'Sheet 2 must have a formula cell in column I for weighted % Kontribusi Toko');
+    assert.ok(/IF\(H\d+>0,G\d+\/H\d+,0\)/.test(grandCell[1].f), `Unexpected Sheet 2 weighted % formula: ${grandCell[1].f}`);
+
+    // Check Sheet 3 includes all 5 periodic section titles
+    const s3Rows = JSON.stringify(xlsx.utils.sheet_to_json(wb.Sheets['Rekap Periodik TITAN'], { header: 1 }));
+    assert.ok(s3Rows.includes('REKAP BARANG KELUAR MINGGUAN'));
+    assert.ok(s3Rows.includes('REKAP BARANG KELUAR BULANAN'));
+    assert.ok(s3Rows.includes('REKAP BARANG KELUAR 3 BULANAN'));
+    assert.ok(s3Rows.includes('REKAP BARANG KELUAR 6 BULANAN'));
+    assert.ok(s3Rows.includes('REKAP BARANG KELUAR TAHUNAN'));
+
+    // Check OpenXML styles
+    const stylesXml = readZipEntryUtf8(outputPath, 'xl/styles.xml');
+    assert.ok(stylesXml && stylesXml.length > 5000, 'xl/styles.xml must contain rich OpenXML styles');
+    assert.ok(stylesXml.includes('1E3A8A'), 'Missing navy fill in xl/styles.xml');
+    assert.ok(stylesXml.includes('0F766E'), 'Missing teal fill in xl/styles.xml');
+    assert.ok(stylesXml.includes('FEF3C7'), 'Missing amber section fill in xl/styles.xml');
+    assert.ok(stylesXml.includes('E2E8F0'), 'Missing slate section fill in xl/styles.xml');
+    assert.ok(stylesXml.includes('style="double"'), 'Missing double bottom border in xl/styles.xml');
+  } finally {
+    if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath);
+  }
+});
+
+// T7_T05: UI 3 Head Bars, 7 presets, 6 granularities, tables, modal stacking, and Excel preview tabs
+runner.register(T7, 'T7_T05_UI_THREE_HEADBARS_AND_PRESETS', 'index.html has 3 Head Bars, 7 TITAN presets, 6 granularities, tables, and modal layering', async () => {
+  const html = fs.readFileSync(path.resolve(__dirname, 'src/ui/index.html'), 'utf8');
+
+  // 3 Head Bars
+  for (const id of ['btnViewDaily', 'btnViewRecap', 'btnViewTitan', 'viewTitan']) {
+    assert.ok(html.includes(`id="${id}"`), `Missing ${id} in index.html`);
+  }
+
+  // 7 period presets
+  for (const id of [
+    'btnTitanPresetToday', 'btnTitanPreset7D', 'btnTitanPreset1M',
+    'btnTitanPreset3M', 'btnTitanPreset6M', 'btnTitanPreset1Y', 'btnTitanPresetAll'
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `Missing preset button ${id}`);
+  }
+
+  // 6 chart granularities + 2 series buttons
+  for (const id of [
+    'btnTitanSeriesSales', 'btnTitanSeriesQty',
+    'btnTitanGranDaily', 'btnTitanGranWeekly', 'btnTitanGranMonthly',
+    'btnTitanGranQuarterly', 'btnTitanGranSemiannual', 'btnTitanGranYearly'
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `Missing chart control ${id}`);
+  }
+
+  // SKU & Daily tables + modals + Excel preview tab containers
+  for (const id of ['tbodyTitanSkus', 'tbodyTitanDaily', 'titanSkuReceiptsModal', 'excelPreviewTabsRecap', 'excelPreviewTabsTitan']) {
+    assert.ok(html.includes(`id="${id}"`), `Missing ${id}`);
+  }
+
+  // #titanSkuReceiptsModal must appear before #receiptRawModal (which carries z-[60])
+  const skuModalPos = html.indexOf('id="titanSkuReceiptsModal"');
+  const rawModalPos = html.indexOf('id="receiptRawModal"');
+  assert.ok(skuModalPos > 0 && rawModalPos > skuModalPos, '#titanSkuReceiptsModal must precede #receiptRawModal in DOM order');
+  assert.ok(html.includes('id="receiptRawModal"') && html.includes('z-[60]'), '#receiptRawModal must have z-[60] for drill-down layering');
+
+  // Recap data-sheet attributes preserved
+  for (const ds of ['daily', 'shifts', 'periodic', 'audit']) {
+    assert.ok(html.includes(`data-sheet="${ds}"`), `Missing Recap data-sheet="${ds}"`);
+  }
+});
+
+// T7_T06: Main process Cache v3 + TITAN IPC handlers & preload bindings
+runner.register(T7, 'T7_T06_MAIN_TITAN_IPC_AND_CACHE_V3', 'main.js has HISTORY_CACHE_VERSION=3 + TITAN IPCs and preload.js exposes bindings', async () => {
+  const mainSrc = fs.readFileSync(path.resolve(__dirname, 'main.js'), 'utf8');
+  const preloadSrc = fs.readFileSync(path.resolve(__dirname, 'preload.js'), 'utf8');
+
+  assert.ok(/HISTORY_CACHE_VERSION\s*=\s*3\b/.test(mainSrc), 'main.js must set HISTORY_CACHE_VERSION = 3');
+  for (const ch of ['pos:get-titan-recap', 'pos:export-titan-excel', 'pos:get-titan-sku-receipts', 'REVERSED_DATE_RANGE']) {
+    assert.ok(mainSrc.includes(ch), `main.js missing ${ch}`);
+  }
+  for (const fn of ['getTitanRecap', 'exportTitanExcel', 'getTitanSkuReceipts']) {
+    assert.ok(preloadSrc.includes(fn), `preload.js missing ${fn}`);
+  }
+});
+
+// T7_T07: Comprehensive Bug Audit Regressions (B-01, B-02, B-05, B-06, B-07, B-14, B-15, B-16)
+runner.register(T7, 'T7_T07_BUG_AUDIT_REGRESSIONS', 'Verifies securityGuard, reconciler, parser, cache, and excelExporter bug audit fixes', async () => {
+  const guard = safeRequire('src/core/securityGuard.js');
+  const reconciler = safeRequire('src/core/reconciler.js');
+  const parser = safeRequire('src/core/parser.js');
+  const cache = safeRequire('src/core/cache.js');
+  const exporter = safeRequire('src/core/excelExporter.js');
+
+  // B-01 & B-02: validateDirectory blocks C:\Windows; ..log.TXT inside safe watched folder is not blocked as traversal
+  assert.strictEqual(typeof guard.validateDirectory, 'function', 'securityGuard must export validateDirectory (B-01)');
+  const winDirCheck = guard.validateDirectory('C:\\Windows');
+  assert.strictEqual(winDirCheck.allowed, false, 'System directory C:\\Windows must be blocked');
+
+  const reportsBase = path.join(__dirname, 'test', 'fixtures', 'generated_reports');
+  if (!fs.existsSync(reportsBase)) fs.mkdirSync(reportsBase, { recursive: true });
+  const safeWatchedDir = fs.mkdtempSync(path.join(reportsBase, 'b02-guard-'));
+  try {
+    assert.strictEqual(guard.validateDirectory(safeWatchedDir).allowed, true, 'Non-system directory must be allowed');
+
+    const dotFileInside = path.join(safeWatchedDir, '..log.TXT');
+    fs.writeFileSync(dotFileInside, 'DUMMY');
+    const dotRes = guard.validateLogFile(dotFileInside, safeWatchedDir);
+    assert.strictEqual(dotRes.allowed, false);
+    assert.ok(!String(dotRes.reason || '').toLowerCase().includes('traversal'), '..log.TXT inside watched folder must not be falsely flagged as path traversal (B-02)');
+
+    const dotValidLog = path.join(safeWatchedDir, '02-20261215..log.TXT');
+    fs.writeFileSync(dotValidLog, '============ INISIALISASI ==============\nStation : 02       Tanggal : 15-12-2026 \n');
+    const dotValidRes = guard.validateLogFile(dotValidLog, safeWatchedDir);
+    assert.strictEqual(dotValidRes.allowed, true, 'Valid POS filename containing .. inside watched folder must be allowed');
+
+    const outsideTraversal = path.join(safeWatchedDir, '..', 'outside.TXT');
+    const outsideRes = guard.validateLogFile(outsideTraversal, safeWatchedDir);
+    assert.strictEqual(outsideRes.allowed, false);
+    assert.ok(String(outsideRes.reason || '').toLowerCase().includes('traversal'), 'Parent traversal must still be blocked');
+  } finally {
+    fs.rmSync(safeWatchedDir, { recursive: true, force: true });
+    guard.clearBlockedFilesAudit();
+  }
+
+  // B-05: calculateVariance(NaN, 1000) -> null; reconcileDay handles undefined kasAktual without NaN
+  assert.strictEqual(reconciler.calculateVariance(NaN, 1000), null, 'calculateVariance(NaN, ...) must return null (B-05)');
+  assert.strictEqual(reconciler.calculateVariance('', 1000), null, 'calculateVariance("", ...) must return null (B-05)');
+  const activeDay = reconciler.reconcileDay([
+    { shift: 1, tanggal: '15-12-2026', dateKey: '20261215', cashAwal: 200000, isClosed: false, receipts: [{ receiptNumber: 1, finalTotal: 10000, payments: [{ type: 'TUNAI', allocatedAmount: 10000 }] }] }
+  ]);
+  assert.strictEqual(activeDay.grandTotal.kasAktual, null, 'reconcileDay must keep kasAktual null for unclosed shift without kasAktual (B-05)');
+  assert.strictEqual(activeDay.grandTotal.variance, null, 'reconcileDay must keep variance null (never NaN) when kasAktual is missing (B-05)');
+
+  // B-06 & B-15: '/' date separator in INISIALISASI and leading whitespace before PLU in receipt item
+  const slashLog = [
+    '============ INISIALISASI ==============',
+    'Station : 02       Tanggal : 09/11/2026 ',
+    'Shift   : 1        Jam     :   07:00:00 ',
+    '------------ INISIALISASI --------------',
+    'ID Kasir   : K01',
+    'Nama Kasir : KASIR TEST',
+    'Cash Awal  : Rp. 100.000',
+    '============ INISIALISASI ==============',
+    '----------------------------------------',
+    ': 09-11-26/08:00:00  02/1/1/K01',
+    '----------------------------------------',
+    '   7401234 TITAN TEST SNACK',
+    ' #   1  10.000   0  10.000',
+    '----------------------------------------',
+    'TOTAL BELANJA..............:      10.000',
+    'PEMBAYARAN TUNAI...........:      10.000',
+    '----------------------------------------'
+  ].join('\n');
+  const parsedSlash = parser.parsePOSLog(slashLog);
+  assert.strictEqual(parsedSlash.length, 1);
+  assert.strictEqual(parsedSlash[0].dateKey, '20261109', 'parseShiftBlock must normalize DD/MM/YYYY dateKey (B-06)');
+  assert.strictEqual(parsedSlash[0].receipts[0].items[0].plu, '7401234', 'parseReceiptBlock must extract PLU despite leading whitespace (B-15)');
+  assert.strictEqual(parsedSlash[0].receipts[0].items[0].name, 'TITAN TEST SNACK');
+
+  // B-07 & B-16: uppercase .JSON path in cache & array JSON [] fallback
+  const cacheTmpDir = fs.mkdtempSync(path.join(reportsBase, 'b07-cache-'));
+  try {
+    const upperJsonPath = path.join(cacheTmpDir, 'POS_HISTORY_CACHE.JSON');
+    fs.writeFileSync(upperJsonPath, '[]', 'utf8');
+    const loadedArrayFallback = cache.loadCache(upperJsonPath);
+    assert.strictEqual(Array.isArray(loadedArrayFallback), false, 'loadCache must reject JSON array [] and return object store fallback (B-07, B-16)');
+    assert.ok(loadedArrayFallback && typeof loadedArrayFallback.entries === 'object', 'Fallback store must contain entries object');
+
+    const upperCfgPath = path.join(cacheTmpDir, 'CONFIG.JSON');
+    fs.writeFileSync(upperCfgPath, '[]', 'utf8');
+    const loadedCfg = cache.loadConfig(upperCfgPath);
+    assert.strictEqual(Array.isArray(loadedCfg), false, 'loadConfig must reject JSON array [] (B-16)');
+    assert.ok(loadedCfg && typeof loadedCfg.windowBounds === 'object');
+  } finally {
+    fs.rmSync(cacheTmpDir, { recursive: true, force: true });
+  }
+
+  // B-14: exportExcel Sheet 3 formats 0.8% (val = 0.8 without rawAmt) as 0.008 (not 0.8)
+  const b14Xlsx = path.join(reportsBase, 'test_t7_b14_pct.xlsx');
+  if (fs.existsSync(b14Xlsx)) fs.unlinkSync(b14Xlsx);
+  try {
+    await exporter.exportExcel({
+      daily: [{ tanggal: '15-12-2026', shiftCount: 1, totalStruk: 10, penjBersihPOS: 100000, penjPulsa: 0, totalDiskon: 0, tunai: 99200, emoneyQris: 0, debitCard: 0, creditCard: 0, kreditAnggota: 800, voucher: 0, totalPembayaran: 100000, totalVariance: 0 }],
+      shifts: [{ tanggal: '15-12-2026', shift: 1, idKasir: 'K01', namaKasir: 'TEST', status: 'CLOSED', cashAwal: 0, tunai: 99200, kasAktual: 99200, variance: 0, totalStruk: 10 }],
+      periodic: {
+        weekly: [{ period: 'Minggu 3 (Des 2026)', days: 1, totalStruk: 10, penjBersihPOS: 100000, totalPenjualan: 100000, voucher: 0, tunaiPct: 99.2, emoneyPct: 0, edcPct: 0, kreditPct: 0.8 }],
+        monthly: [{ period: 'Des 2026', days: 1, totalStruk: 10, penjBersihPOS: 100000, totalPenjualan: 100000, voucher: 0, tunaiPct: 99.2, emoneyPct: 0, edcPct: 0, kreditPct: 0.8 }],
+        yearly: [{ period: 'Tahun 2026', days: 1, totalStruk: 10, penjBersihPOS: 100000, totalPenjualan: 100000, voucher: 0, tunaiPct: 99.2, emoneyPct: 0, edcPct: 0, kreditPct: 0.8 }]
+      },
+      audit: { memberCredit: [], edcCards: [], vouchers: [] }
+    }, b14Xlsx);
+
+    const wb = xlsx.readFile(b14Xlsx);
+    const wsS3 = wb.Sheets['Rekap Mingguan & Bulanan'];
+    const rows = xlsx.utils.sheet_to_json(wsS3, { header: 1 });
+    const weeklyDataRow = rows.find(r => r[0] === 'Mingguan' && r[1] === 'Minggu 3 (Des 2026)');
+    assert.ok(weeklyDataRow, 'Sheet 3 must include weekly data row');
+    assert.ok(Math.abs(weeklyDataRow[10] - 0.008) < 1e-6, `Expected 0.8% stored as 0.008 in Excel, got ${weeklyDataRow[10]} (B-14)`);
+  } finally {
+    if (fs.existsSync(b14Xlsx)) fs.unlinkSync(b14Xlsx);
+  }
 });
 
 // ============================================================================
