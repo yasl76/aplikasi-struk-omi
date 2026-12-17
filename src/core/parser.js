@@ -227,8 +227,9 @@ function parseReceiptBlock(receiptText, shiftContext = {}) {
       const qtyMatch = nextLine.match(/^\s*#\s+([\d.]+)\s+([\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)/);
       if (qtyMatch) {
         let plu = '';
-        let name = line.trim();
-        const pluMatch = line.match(/^(\d{5,14})\s+(.+)$/);
+        const nameRaw = line.trim();
+        let name = nameRaw;
+        const pluMatch = nameRaw.match(/^(\d{5,14})\s+(.+)$/);
         if (pluMatch) {
           plu = pluMatch[1];
           name = pluMatch[2].trim();
@@ -507,7 +508,7 @@ function parseClosingSlip(closingSection) {
  */
 function parseShiftBlock(shiftText, stationFallback = '02') {
   // Extract shift initialization metadata
-  const stationMatch = shiftText.match(/^Station\s*:\s*(\d+)\s+Tanggal\s*:\s*([\d-]+)/m);
+  const stationMatch = shiftText.match(/^Station\s*:\s*(\d+)\s+Tanggal\s*:\s*([\d/-]+)/m);
   const shiftMatch = shiftText.match(/^Shift\s*:\s*(\d+)\s+Jam\s*:\s*([\d:]+)/m);
   const cashierIdMatch = shiftText.match(/^ID Kasir\s*:\s*(.+)/m);
   const cashierNameMatch = shiftText.match(/^Nama Kasir\s*:\s*(.+)/m);
@@ -517,9 +518,13 @@ function parseShiftBlock(shiftText, stationFallback = '02') {
   const tanggal = stationMatch ? stationMatch[2].trim() : '';
   let dateKey = '';
   if (tanggal) {
-    const parts = tanggal.split('-');
+    const parts = tanggal.split(/[-/]/);
     if (parts.length === 3) {
-      dateKey = parts[2] + parts[1] + parts[0];
+      if (parts[0].length === 4) {
+        dateKey = parts[0] + parts[1].padStart(2, '0') + parts[2].padStart(2, '0');
+      } else {
+        dateKey = parts[2] + parts[1].padStart(2, '0') + parts[0].padStart(2, '0');
+      }
     }
   }
 

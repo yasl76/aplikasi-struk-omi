@@ -87,7 +87,7 @@ function checkSystemAndTraversalSecurity(filePath, watchedFolder) {
   if (watchedFolder && typeof watchedFolder === 'string') {
     const resolvedWatched = path.resolve(watchedFolder);
     const rel = path.relative(resolvedWatched, resolved);
-    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    if (rel === '..' || rel.startsWith('..' + path.sep) || rel.startsWith('../') || path.isAbsolute(rel)) {
       return { isBlocked: true, reason: 'Path traversal detected: file resides outside watched directory' };
     }
   }
@@ -241,6 +241,58 @@ function validateLogFile(filePath, watchedFolder) {
 }
 
 /**
+ * Validates a directory path before watching/scanning.
+ * Blocks system directories and non-directory/missing paths.
+ *
+ * @param {string} dirPath
+ * @returns {{ allowed: boolean, reason?: string, dirPath: string }}
+ */
+function validateDirectory(dirPath) {
+  if (!dirPath || typeof dirPath !== 'string' || !dirPath.trim()) {
+    return { allowed: false, reason: 'Path direktori tidak valid', dirPath: '' };
+  }
+
+  const resolvedPath = path.resolve(dirPath);
+  const secCheck = checkSystemAndTraversalSecurity(resolvedPath);
+  if (secCheck.isBlocked) {
+    return {
+      allowed: false,
+      reason: secCheck.reason,
+      dirPath: resolvedPath
+    };
+  }
+
+  try {
+    if (!fs.existsSync(resolvedPath)) {
+      return {
+        allowed: false,
+        reason: 'Direktori tidak ditemukan',
+        dirPath: resolvedPath
+      };
+    }
+    const stat = fs.statSync(resolvedPath);
+    if (!stat.isDirectory()) {
+      return {
+        allowed: false,
+        reason: 'Path bukan merupakan direktori',
+        dirPath: resolvedPath
+      };
+    }
+  } catch (err) {
+    return {
+      allowed: false,
+      reason: `Gagal memeriksa direktori: ${err.message}`,
+      dirPath: resolvedPath
+    };
+  }
+
+  return {
+    allowed: true,
+    dirPath: resolvedPath
+  };
+}
+
+/**
  * Returns a copy of the blocked files audit log.
  * @returns {Array<{ filename: string, filePath: string, fileSize: number, reason: string, timestamp: string }>}
  */
@@ -261,6 +313,7 @@ module.exports = {
   validateLogContent: validateContent,
   validateLogFile,
   validateFile: validateLogFile,
+  validateDirectory,
   getBlockedFilesAudit,
   clearBlockedFilesAudit,
   logBlockedFile,
