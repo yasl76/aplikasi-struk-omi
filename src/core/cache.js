@@ -64,7 +64,9 @@ function safeReadJsonSync(filePath, fallback = {}) {
   try {
     const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw);
-    return (parsed && typeof parsed === 'object') ? parsed : fallback;
+    if (!parsed || typeof parsed !== 'object') return fallback;
+    if (Array.isArray(parsed) !== Array.isArray(fallback)) return fallback;
+    return parsed;
   } catch (err) {
     return fallback;
   }
@@ -134,7 +136,7 @@ function resolveCachePath(cacheDirOrPath) {
   if (!cacheDirOrPath) {
     return path.join(os.homedir(), '.omi-pos-analyzer', 'pos_history_cache.json');
   }
-  if (cacheDirOrPath.endsWith('.json')) return cacheDirOrPath;
+  if (typeof cacheDirOrPath === 'string' && cacheDirOrPath.toLowerCase().endsWith('.json')) return cacheDirOrPath;
   return path.join(cacheDirOrPath, 'pos_history_cache.json');
 }
 

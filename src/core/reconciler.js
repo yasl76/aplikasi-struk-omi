@@ -64,8 +64,10 @@ function calculateDrawerEstimate(cashAwal, tunai) {
  * @returns {number|null} Variance in Rupiah (null if unsimulated active shift)
  */
 function calculateVariance(kasAktual, tunai) {
-  if (kasAktual === null || kasAktual === undefined) return null;
-  return (Number(kasAktual) || 0) - (Number(tunai) || 0);
+  if (kasAktual === null || kasAktual === undefined || kasAktual === '') return null;
+  const numKas = Number(kasAktual);
+  if (!Number.isFinite(numKas)) return null;
+  return numKas - (Number(tunai) || 0);
 }
 
 /**
@@ -371,10 +373,22 @@ function reconcileShift(shiftData, customKasAktual = null) {
 
   // Kas Aktual: User simulation input overrides official closing slip
   let kasAktual = null;
-  if (customKasAktual !== null && customKasAktual !== undefined) {
+  if (
+    customKasAktual !== null &&
+    customKasAktual !== undefined &&
+    customKasAktual !== '' &&
+    Number.isFinite(Number(customKasAktual))
+  ) {
     kasAktual = Number(customKasAktual);
-  } else if (shiftData.isClosed && shiftData.closingSlip && shiftData.closingSlip.kasAktual !== null && shiftData.closingSlip.kasAktual !== undefined) {
-    kasAktual = shiftData.closingSlip.kasAktual;
+  } else if (
+    shiftData.isClosed &&
+    shiftData.closingSlip &&
+    shiftData.closingSlip.kasAktual !== null &&
+    shiftData.closingSlip.kasAktual !== undefined &&
+    shiftData.closingSlip.kasAktual !== '' &&
+    Number.isFinite(Number(shiftData.closingSlip.kasAktual))
+  ) {
+    kasAktual = Number(shiftData.closingSlip.kasAktual);
   }
 
   // Cash Variance: Kas Aktual - TUNAI (null if Kas Aktual is not provided)
@@ -502,7 +516,9 @@ function reconcileDay(dayRawDataOrShifts, customSimulationStateOrOptions = {}) {
   });
 
   const allClosed = reconciledShifts.length > 0 && reconciledShifts.every(s => s.isClosed);
-  const allHaveKasAktual = reconciledShifts.length > 0 && reconciledShifts.every(s => s.kasAktual !== null);
+  const allHaveKasAktual = reconciledShifts.length > 0 && reconciledShifts.every(
+    s => s.kasAktual !== null && s.kasAktual !== undefined && Number.isFinite(Number(s.kasAktual))
+  );
 
   const grandTotal = {
     shiftCount: reconciledShifts.length,
@@ -571,9 +587,9 @@ function reconcileDay(dayRawDataOrShifts, customSimulationStateOrOptions = {}) {
       grandTotal.shortCardAlerts.push(...s.shortCardAlerts);
     }
 
-    if (allHaveKasAktual && s.kasAktual !== null) {
-      grandTotal.kasAktual += s.kasAktual;
-      grandTotal.variance += s.variance;
+    if (allHaveKasAktual && s.kasAktual !== null && s.kasAktual !== undefined && Number.isFinite(Number(s.kasAktual))) {
+      grandTotal.kasAktual += Number(s.kasAktual);
+      grandTotal.variance += Number(s.variance) || 0;
     }
 
     grandTotal.paymentCounts.tunai += s.paymentCounts.tunai;
