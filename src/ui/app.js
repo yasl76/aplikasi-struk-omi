@@ -472,6 +472,260 @@ function aggregateRecapForChart(recapData, granularity = 'weekly') {
 }
 
 /**
+ * Formats YYYY-MM-DD from local Date components (zero UTC shift)
+ * @param {Date} d
+ * @returns {string}
+ */
+function formatLocalYMD(d) {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Computes preset date range { startDate, endDate } (YYYY-MM-DD) for TITAN view
+ * anchored backward from max available log date in folder (or today if empty),
+ * using local calendar dates and month-end clamping.
+ *
+ * @param {'today'|'7d'|'1m'|'3m'|'6m'|'1y'|'all'} preset
+ * @param {Array<string>} [availableDates=[]]
+ * @returns {{ startDate: string, endDate: string }}
+ */
+function computeTitanPresetRange(preset, availableDates = []) {
+  const key = String(preset || 'all').toLowerCase().trim();
+  if (key === 'all') {
+    return { startDate: '', endDate: '' };
+  }
+
+  const normalizedAvail = (Array.isArray(availableDates) ? availableDates : [])
+    .map(toStandardDateKey)
+    .filter(k => /^\d{8}$/.test(k))
+    .sort();
+
+  let maxDate;
+  let minDate = null;
+  let minKey = '';
+
+  if (normalizedAvail.length > 0) {
+    minKey = normalizedAvail[0];
+    const maxKey = normalizedAvail[normalizedAvail.length - 1];
+    minDate = new Date(
+      parseInt(minKey.substring(0, 4), 10),
+      parseInt(minKey.substring(4, 6), 10) - 1,
+      parseInt(minKey.substring(6, 8), 10)
+    );
+    maxDate = new Date(
+      parseInt(maxKey.substring(0, 4), 10),
+      parseInt(maxKey.substring(4, 6), 10) - 1,
+      parseInt(maxKey.substring(6, 8), 10)
+    );
+  } else {
+    const now = new Date();
+    maxDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+
+  const endYmd = formatLocalYMD(maxDate);
+  if (key === 'today') {
+    return { startDate: endYmd, endDate: endYmd };
+  }
+
+  const subtractMonthsClamped = (baseDate, months) => {
+    const origYear = baseDate.getFullYear();
+    const origMonth = baseDate.getMonth();
+    const origDay = baseDate.getDate();
+    const targetFirst = new Date(origYear, origMonth - months, 1);
+    const daysInTarget = new Date(targetFirst.getFullYear(), targetFirst.getMonth() + 1, 0).getDate();
+    return new Date(targetFirst.getFullYear(), targetFirst.getMonth(), Math.min(origDay, daysInTarget));
+  };
+
+  let startDateObj;
+  if (key === '7d' || key === 'weekly') {
+    startDateObj = new Date(maxDate.getFullYear(), maxDate.getMonth(), maxDate.getDate() - 6);
+  } else if (key === '1m' || key === 'monthly') {
+    startDateObj = subtractMonthsClamped(maxDate, 1);
+  } else if (key === '3m' || key === 'quarterly') {
+    startDateObj = subtractMonthsClamped(maxDate, 3);
+  } else if (key === '6m' || key === 'semiannual') {
+    startDateObj = subtractMonthsClamped(maxDate, 6);
+  } else if (key === '1y' || key === 'yearly') {
+    startDateObj = subtractMonthsClamped(maxDate, 12);
+  } else {
+    return { startDate: '', endDate: '' };
+  }
+
+  if (minDate && startDateObj < minDate) {
+    startDateObj = minDate;
+  }
+
+  return {
+    startDate: formatLocalYMD(startDateObj),
+    endDate: endYmd
+  };
+}
+
+/**
+ * Aggregates TITAN recap payload into chart-ready series for all 6 granularities:
+ * 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'semiannual' | 'yearly'
+ *
+ * @param {object} titanData - Payload from pos:get-titan-recap
+ * @param {'daily'|'weekly'|'monthly'|'quarterly'|'semiannual'|'yearly'} [granularity='weekly']
+ * @returns {Array<object>}
+ */
+function aggregateTitanChartData(titanData, granularity = 'weekly') {
+  if (!titanData) return [];
+  const gran = String(granularity || 'weekly').toLowerCase().trim();
+  const daily = Array.isArray(titanData.daily) ? titanData.daily : [];
+
+  const sortedDaily = [...daily].sort((a, b) =>
+    toStandardDateKey(a.dateKey || a.tanggal).localeCompare(toStandardDateKey(b.dateKey || b.tanggal))
+  );
+
+  const roundQty = (q) => Math.round((Number(q) || 0) * 1000) / 1000;
+
+  if (gran === 'daily') {
+    return sortedDaily.map(d => {
+      const key = toStandardDateKey(d.dateKey || d.tanggal);
+      const shortLabel = key.length === 8
+        ? `${parseInt(key.substring(6, 8), 10)} ${MONTH_SHORT_ID[key.substring(4, 6)] || key.substring(4, 6)}`
+        : (d.tanggal || '-');
+      const net = Number(d.netSales) || 0;
+      const store = Number(d.storeTotalSales) || 0;
+      const qty = roundQty(d.totalQtyOut);
+      return {
+        sortKey: key,
+        shortLabel,
+        label: d.tanggal || shortLabel,
+        days: 1,
+        activeDays: (qty > 0 || net > 0) ? 1 : 0,
+        totalSkusSold: d.totalSkusSold || 0,
+        totalTxLines: d.totalTxLines || 0,
+        totalQtyOut: qty,
+        grossSales: Number(d.grossSales) || 0,
+        totalDiscount: Number(d.totalDiscount) || 0,
+        netSales: net,
+        storeTotalSales: store,
+        titanSharePct: d.titanSharePct != null ? d.titanSharePct : (store > 0 ? Math.round((net / store) * 1000) / 10 : 0)
+      };
+    });
+  }
+
+  const prebuilt = titanData.periodic && Array.isArray(titanData.periodic[gran])
+    ? titanData.periodic[gran]
+    : null;
+
+  if (prebuilt && prebuilt.length > 0) {
+    return [...prebuilt]
+      .sort((a, b) => String(a.sortKey || '').localeCompare(String(b.sortKey || '')))
+      .map(item => {
+        let shortLabel = item.shortLabel || item.period || item.sortKey || '-';
+        if (!item.shortLabel) {
+          if (gran === 'weekly') {
+            const m = String(item.period || '').match(/Minggu\s*(\d+)\s*\(([A-Za-z]+)\s*(\d{4})\)/i);
+            if (m) shortLabel = `M${m[1]} ${m[2]}`;
+          } else if (gran === 'yearly') {
+            shortLabel = String(item.period || '').replace(/^Tahun\s+/i, '');
+          }
+        }
+        const net = Number(item.netSales) || 0;
+        const store = Number(item.storeTotalSales) || 0;
+        return {
+          sortKey: item.sortKey || shortLabel,
+          shortLabel,
+          label: item.period || shortLabel,
+          days: item.days || 0,
+          activeDays: item.activeDays || 0,
+          totalSkusSold: item.totalSkusSold || 0,
+          totalTxLines: item.totalTxLines || 0,
+          totalQtyOut: roundQty(item.totalQtyOut),
+          grossSales: Number(item.grossSales) || 0,
+          totalDiscount: Number(item.totalDiscount) || 0,
+          netSales: net,
+          storeTotalSales: store,
+          titanSharePct: item.titanSharePct != null ? item.titanSharePct : (store > 0 ? Math.round((net / store) * 1000) / 10 : 0)
+        };
+      });
+  }
+
+  // Fallback client-side aggregation from daily rows
+  const quarterRanges = ['Jan-Mar', 'Apr-Jun', 'Jul-Sep', 'Okt-Des'];
+  const buckets = {};
+  for (const d of sortedDaily) {
+    const key = toStandardDateKey(d.dateKey || d.tanggal);
+    const y = key.length === 8 ? key.substring(0, 4) : '2026';
+    const m = key.length === 8 ? key.substring(4, 6) : '01';
+    const day = key.length === 8 ? key.substring(6, 8) : '01';
+    const monthName = MONTH_SHORT_ID[m] || m;
+    const dayNum = parseInt(day, 10) || 1;
+    const monthNum = parseInt(m, 10) || 1;
+
+    let sortKey, label, shortLabel;
+    if (gran === 'weekly') {
+      const weekNum = Math.min(Math.ceil(dayNum / 7), 5);
+      sortKey = `${y}-${m}-W${weekNum}`;
+      label = `Minggu ${weekNum} (${monthName} ${y})`;
+      shortLabel = `M${weekNum} ${monthName}`;
+    } else if (gran === 'monthly') {
+      sortKey = `${y}-${m}`;
+      label = `${monthName} ${y}`;
+      shortLabel = `${monthName} ${y}`;
+    } else if (gran === 'quarterly') {
+      const q = Math.ceil(monthNum / 3);
+      sortKey = `${y}-Q${q}`;
+      label = `Q${q} ${y} (${quarterRanges[q - 1] || ''})`;
+      shortLabel = `Q${q} ${y}`;
+    } else if (gran === 'semiannual') {
+      const s = monthNum <= 6 ? 1 : 2;
+      sortKey = `${y}-S${s}`;
+      label = `Semester ${s} ${y} (${s === 1 ? 'Jan-Jun' : 'Jul-Des'})`;
+      shortLabel = `S${s} ${y}`;
+    } else {
+      sortKey = y;
+      label = `Tahun ${y}`;
+      shortLabel = y;
+    }
+
+    if (!buckets[sortKey]) {
+      buckets[sortKey] = {
+        sortKey,
+        shortLabel,
+        label,
+        days: 0,
+        activeDays: 0,
+        totalSkusSold: 0,
+        totalTxLines: 0,
+        totalQtyOut: 0,
+        grossSales: 0,
+        totalDiscount: 0,
+        netSales: 0,
+        storeTotalSales: 0,
+        titanSharePct: 0
+      };
+    }
+
+    const b = buckets[sortKey];
+    const qty = Number(d.totalQtyOut) || 0;
+    const net = Number(d.netSales) || 0;
+    b.days += 1;
+    if (qty > 0 || net > 0) b.activeDays += 1;
+    b.totalSkusSold = Math.max(b.totalSkusSold, Number(d.totalSkusSold) || 0);
+    b.totalTxLines += Number(d.totalTxLines) || 0;
+    b.totalQtyOut = roundQty(b.totalQtyOut + qty);
+    b.grossSales += Number(d.grossSales) || 0;
+    b.totalDiscount += Number(d.totalDiscount) || 0;
+    b.netSales += net;
+    b.storeTotalSales += Number(d.storeTotalSales) || 0;
+  }
+
+  return Object.values(buckets)
+    .sort((a, b) => a.sortKey.localeCompare(b.sortKey))
+    .map(b => ({
+      ...b,
+      titanSharePct: b.storeTotalSales > 0 ? Math.round((b.netSales / b.storeTotalSales) * 1000) / 10 : 0
+    }));
+}
+
+/**
  * Formats YYYYMMDD standard date key into Indonesian DD-MM-YYYY display
  * @param {string} stdKey
  * @returns {string}
@@ -621,8 +875,39 @@ let currentRecapData = null;
 let currentChartGranularity = 'weekly'; // 'daily' | 'weekly' | 'monthly' | 'yearly'
 let userSelectedChartGranularity = false;
 let currentChartSeries = 'total'; // 'total' | 'channels'
-let currentPreviewSheet = 'daily'; // 'daily' | 'shifts' | 'periodic' | 'audit'
+let currentPreviewSheet = 'daily'; // 'daily' | 'shifts' | 'periodic' | 'audit' | 'titan_sku' | 'titan_daily' | 'titan_periodic'
+let currentExcelPreviewMode = 'recap'; // 'recap' | 'titan'
 let previewShowAllRows = false;
+
+// TITAN View State
+let currentTitanRecapData = null;
+let currentTitanGranularity = 'weekly'; // 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'semiannual' | 'yearly'
+let userSelectedTitanGranularity = false;
+let currentTitanSeries = 'sales'; // 'sales' | 'qty'
+let currentTitanSubTab = 'sku'; // 'sku' | 'daily'
+let currentTitanSearch = '';
+let currentTitanSort = 'omzet';
+
+// Monotonic request IDs to prevent async IPC race conditions (B-10)
+let dateLoadRequestId = 0;
+let recapRequestId = 0;
+let titanRequestId = 0;
+let titanSkuModalRequestId = 0;
+
+// Debounce timers per simulation key (B-09)
+const simSaveTimers = new Map();
+
+function formatQty(val) {
+  return (Number(val) || 0).toLocaleString('id-ID', { maximumFractionDigits: 3 });
+}
+
+function formatQtyCompact(val) {
+  const n = Number(val) || 0;
+  if (Math.abs(n) >= 1000) {
+    return `${(n / 1000).toFixed(1).replace('.', ',')} rb`;
+  }
+  return formatQty(Math.round(n));
+}
 
 function getActiveShiftData() {
   if (currentActiveShift === GRAND_TOTAL_TAB) {
@@ -687,10 +972,31 @@ function applyTheme(theme, persist = false) {
   if (persist && typeof window !== 'undefined' && window.posAPI?.saveTheme) {
     window.posAPI.saveTheme(currentTheme).catch(() => {});
   }
-  // Redraw SVG chart with fresh theme colors if recap is loaded
+  // Redraw SVG charts with fresh theme colors if loaded
   if (currentRecapData) {
     renderPeriodSalesChart();
   }
+  if (currentTitanRecapData) {
+    renderTitanTrendChart();
+  }
+}
+
+function switchMainView(viewName) {
+  const target = (viewName === 'recap' || viewName === 'titan') ? viewName : 'daily';
+  const btnDaily = document.getElementById('btnViewDaily');
+  const btnRecap = document.getElementById('btnViewRecap');
+  const btnTitan = document.getElementById('btnViewTitan');
+  const viewDaily = document.getElementById('viewDaily');
+  const viewRecap = document.getElementById('viewRecap');
+  const viewTitan = document.getElementById('viewTitan');
+
+  btnDaily?.classList.toggle('active', target === 'daily');
+  btnRecap?.classList.toggle('active', target === 'recap');
+  btnTitan?.classList.toggle('active', target === 'titan');
+
+  viewDaily?.classList.toggle('hidden', target !== 'daily');
+  viewRecap?.classList.toggle('hidden', target !== 'recap');
+  viewTitan?.classList.toggle('hidden', target !== 'titan');
 }
 
 function switchRightPanelTab(tabName) {
@@ -715,6 +1021,7 @@ function switchRightPanelTab(tabName) {
 
 function closeAllModals() {
   document.getElementById('receiptRawModal')?.classList.add('hidden');
+  document.getElementById('titanSkuReceiptsModal')?.classList.add('hidden');
   document.getElementById('auditDetailModal')?.classList.add('hidden');
   document.getElementById('securityBlockedModal')?.classList.add('hidden');
   document.getElementById('excelPreviewModal')?.classList.add('hidden');
@@ -735,37 +1042,49 @@ async function initApp() {
     applyTheme(currentTheme === 'dark' ? 'light' : 'dark', true);
   });
 
-  // Top Navigation (Dashboard Harian vs Rekap Periode)
-  const btnViewDaily = document.getElementById('btnViewDaily');
-  const btnViewRecap = document.getElementById('btnViewRecap');
-  const viewDaily = document.getElementById('viewDaily');
+  // Top Navigation (3 Head Bars: Dashboard Harian | Rekap Periode | Rekap Barang TITAN)
   const viewRecap = document.getElementById('viewRecap');
+  const viewTitan = document.getElementById('viewTitan');
 
-  btnViewDaily?.addEventListener('click', () => {
-    btnViewDaily.classList.add('active');
-    btnViewRecap?.classList.remove('active');
-    viewDaily?.classList.remove('hidden');
-    viewRecap?.classList.add('hidden');
+  document.getElementById('btnViewDaily')?.addEventListener('click', () => {
+    switchMainView('daily');
   });
 
-  btnViewRecap?.addEventListener('click', () => {
-    btnViewRecap.classList.add('active');
-    btnViewDaily?.classList.remove('active');
-    viewRecap?.classList.remove('hidden');
-    viewDaily?.classList.add('hidden');
+  document.getElementById('btnViewRecap')?.addEventListener('click', () => {
+    switchMainView('recap');
     loadRecap();
+  });
+
+  document.getElementById('btnViewTitan')?.addEventListener('click', () => {
+    switchMainView('titan');
+    loadTitanRecap();
   });
 
   // Select Folder Button
   document.getElementById('btnSelectFolder')?.addEventListener('click', async () => {
     const res = await window.posAPI.selectFolder();
     if (res && res.watchedFolder) {
+      // Clear stale period & TITAN caches and invalidate in-flight requests (B-10)
+      currentRecapData = null;
+      currentTitanRecapData = null;
+      recapRequestId++;
+      titanRequestId++;
+      titanSkuModalRequestId++;
+      closeAllModals();
+
       updateFolderUI(res);
       if (res.availableDates && res.availableDates.length > 0) {
         loadDate(res.availableDates[0]);
+      } else {
+        currentShifts = [];
+        updateSubTabs();
+        renderShiftView();
       }
       if (viewRecap && !viewRecap.classList.contains('hidden')) {
         loadRecap();
+      }
+      if (viewTitan && !viewTitan.classList.contains('hidden')) {
+        loadTitanRecap();
       }
     } else if (res && res.error) {
       alert(`Folder ditolak: ${res.error}`);
@@ -813,6 +1132,15 @@ async function initApp() {
   });
   receiptModal?.addEventListener('click', (e) => {
     if (e.target === receiptModal) receiptModal.classList.add('hidden');
+  });
+
+  // TITAN SKU Receipts Drill-Down Modal
+  const titanSkuModal = document.getElementById('titanSkuReceiptsModal');
+  document.getElementById('btnCloseTitanSkuModal')?.addEventListener('click', () => {
+    titanSkuModal?.classList.add('hidden');
+  });
+  titanSkuModal?.addEventListener('click', (e) => {
+    if (e.target === titanSkuModal) titanSkuModal.classList.add('hidden');
   });
 
   // Escape closes modals
@@ -873,7 +1201,12 @@ async function initApp() {
     document.querySelectorAll('.denom-input').forEach(input => {
       input.value = '';
     });
-    calculateDenominationsTotal(true);
+    calculateDenominationsTotal(false);
+    const inputKasAktual = document.getElementById('inputKasAktual');
+    if (inputKasAktual && !inputKasAktual.readOnly) {
+      inputKasAktual.value = '';
+      updateSimulationVariance(null);
+    }
   });
 
   document.getElementById('btnApplyDenom')?.addEventListener('click', () => {
@@ -896,11 +1229,15 @@ async function initApp() {
     }
   });
 
-  // Manual Kas Aktual Input
+  // Manual Kas Aktual Input (B-09: empty "" clears simulation to null, explicit "0" evaluates as 0)
   document.getElementById('inputKasAktual')?.addEventListener('input', (e) => {
     const raw = String(e.target.value || '').replace(/\D/g, '');
-    const val = raw ? parseInt(raw, 10) : 0;
-    updateSimulationVariance(val);
+    if (raw === '') {
+      updateSimulationVariance(null);
+      return;
+    }
+    const val = parseInt(raw, 10);
+    updateSimulationVariance(Number.isFinite(val) ? val : null);
   });
 
   // Preview & Export Excel Button (Opens 4-sheet Preview Popup before saving)
@@ -936,9 +1273,13 @@ async function initApp() {
 
   document.querySelectorAll('#excelPreviewTabs .xls-sheet-tab').forEach(tab => {
     tab.addEventListener('click', () => {
-      currentPreviewSheet = tab.dataset.sheet || 'daily';
+      const isTitanMode = currentExcelPreviewMode === 'titan';
+      currentPreviewSheet = tab.dataset.sheet || (isTitanMode ? 'titan_sku' : 'daily');
       previewShowAllRows = false;
-      document.querySelectorAll('#excelPreviewTabs .xls-sheet-tab').forEach(t => {
+      const scopeSelector = isTitanMode
+        ? '#excelPreviewTabsTitan .xls-sheet-tab'
+        : '#excelPreviewTabsRecap .xls-sheet-tab';
+      document.querySelectorAll(scopeSelector).forEach(t => {
         t.classList.toggle('active', t === tab);
       });
       renderExcelPreviewSheet();
@@ -948,22 +1289,17 @@ async function initApp() {
   document.getElementById('btnConfirmExportExcel')?.addEventListener('click', executeConfirmedExcelExport);
   document.getElementById('btnConfirmExportExcelTop')?.addEventListener('click', executeConfirmedExcelExport);
 
-  // Period Recap Date Presets
-  const formatYMD = (d) => {
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  };
+  // Period Recap Date Presets (scoped to #viewRecap so View 3 presets remain isolated)
+  const formatYMD = (d) => formatLocalYMD(d);
 
-  const setActivePreset = (activeId) => {
-    document.querySelectorAll('.preset-btn').forEach(btn => {
+  const setActiveRecapPreset = (activeId) => {
+    document.querySelectorAll('#viewRecap .preset-btn').forEach(btn => {
       btn.classList.toggle('active', btn.id === activeId);
     });
   };
 
   const applyPresetFilter = (activeId, startDateStr, endDateStr) => {
-    setActivePreset(activeId);
+    setActiveRecapPreset(activeId);
     const inputStart = document.getElementById('startDate');
     const inputEnd = document.getElementById('endDate');
     if (inputStart) inputStart.value = startDateStr || '';
@@ -1009,7 +1345,7 @@ async function initApp() {
 
   // Real-time Date Input Validation
   const onDateInputChanged = () => {
-    setActivePreset('');
+    setActiveRecapPreset('');
     applyRecapDateValidationUI();
   };
   document.getElementById('startDate')?.addEventListener('change', onDateInputChanged);
@@ -1023,7 +1359,7 @@ async function initApp() {
       const tmp = inputStart.value;
       inputStart.value = inputEnd.value;
       inputEnd.value = tmp;
-      setActivePreset('');
+      setActiveRecapPreset('');
       loadRecap();
     }
   });
@@ -1033,7 +1369,7 @@ async function initApp() {
   });
 
   document.getElementById('btnFilterPeriod')?.addEventListener('click', () => {
-    setActivePreset('');
+    setActiveRecapPreset('');
     loadRecap();
   });
 
@@ -1064,8 +1400,136 @@ async function initApp() {
     });
   });
 
+  // ============================================================================
+  // VIEW 3 (TITAN) Event Bindings
+  // ============================================================================
+  const setActiveTitanPreset = (activeId) => {
+    document.querySelectorAll('#viewTitan .preset-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.id === activeId);
+    });
+  };
+
+  const applyTitanPreset = (activeId, presetKey) => {
+    setActiveTitanPreset(activeId);
+    const range = computeTitanPresetRange(presetKey, currentAvailableDates);
+    const inputStart = document.getElementById('titanStartDate');
+    const inputEnd = document.getElementById('titanEndDate');
+    if (inputStart) inputStart.value = range.startDate;
+    if (inputEnd) inputEnd.value = range.endDate;
+    loadTitanRecap();
+  };
+
+  const titanPresetBindings = [
+    ['btnTitanPresetToday', 'today'],
+    ['btnTitanPreset7D', '7d'],
+    ['btnTitanPreset1M', '1m'],
+    ['btnTitanPreset3M', '3m'],
+    ['btnTitanPreset6M', '6m'],
+    ['btnTitanPreset1Y', '1y'],
+    ['btnTitanPresetAll', 'all']
+  ];
+  titanPresetBindings.forEach(([id, key]) => {
+    document.getElementById(id)?.addEventListener('click', () => applyTitanPreset(id, key));
+  });
+
+  const onTitanDateInputChanged = () => {
+    setActiveTitanPreset('');
+    applyTitanDateValidationUI();
+  };
+  document.getElementById('titanStartDate')?.addEventListener('change', onTitanDateInputChanged);
+  document.getElementById('titanEndDate')?.addEventListener('change', onTitanDateInputChanged);
+
+  document.getElementById('btnFilterTitan')?.addEventListener('click', () => {
+    setActiveTitanPreset('');
+    loadTitanRecap();
+  });
+
+  document.getElementById('btnSwapTitanDates')?.addEventListener('click', () => {
+    const inputStart = document.getElementById('titanStartDate');
+    const inputEnd = document.getElementById('titanEndDate');
+    if (inputStart && inputEnd) {
+      const tmp = inputStart.value;
+      inputStart.value = inputEnd.value;
+      inputEnd.value = tmp;
+      setActiveTitanPreset('');
+      loadTitanRecap();
+    }
+  });
+
+  document.getElementById('btnResetTitanDates')?.addEventListener('click', () => {
+    applyTitanPreset('btnTitanPresetAll', 'all');
+  });
+
+  document.getElementById('btnTitanSeriesSales')?.addEventListener('click', () => {
+    currentTitanSeries = 'sales';
+    document.getElementById('btnTitanSeriesSales')?.classList.add('active');
+    document.getElementById('btnTitanSeriesQty')?.classList.remove('active');
+    renderTitanTrendChart();
+  });
+  document.getElementById('btnTitanSeriesQty')?.addEventListener('click', () => {
+    currentTitanSeries = 'qty';
+    document.getElementById('btnTitanSeriesQty')?.classList.add('active');
+    document.getElementById('btnTitanSeriesSales')?.classList.remove('active');
+    renderTitanTrendChart();
+  });
+
+  const titanGranMap = {
+    btnTitanGranDaily: 'daily',
+    btnTitanGranWeekly: 'weekly',
+    btnTitanGranMonthly: 'monthly',
+    btnTitanGranQuarterly: 'quarterly',
+    btnTitanGranSemiannual: 'semiannual',
+    btnTitanGranYearly: 'yearly'
+  };
+  Object.entries(titanGranMap).forEach(([id, gran]) => {
+    document.getElementById(id)?.addEventListener('click', () => {
+      userSelectedTitanGranularity = true;
+      setTitanGranularityUI(gran);
+      renderTitanTrendChart();
+    });
+  });
+
+  document.getElementById('tTabSku')?.addEventListener('click', () => switchTitanSubTab('sku'));
+  document.getElementById('tTabDaily')?.addEventListener('click', () => switchTitanSubTab('daily'));
+
+  document.getElementById('searchTitanSkuInput')?.addEventListener('input', (e) => {
+    currentTitanSearch = e.target.value || '';
+    renderTitanSkuTable();
+  });
+
+  document.getElementById('sortTitanSkuSelect')?.addEventListener('change', (e) => {
+    currentTitanSort = e.target.value || 'omzet';
+    renderTitanSkuTable();
+  });
+
+  document.getElementById('btnExportTitanExcel')?.addEventListener('click', async () => {
+    const validation = applyTitanDateValidationUI();
+    if (!validation.valid) {
+      document.getElementById('titanDateWarningBanner')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+    if (!currentTitanRecapData) {
+      await loadTitanRecap();
+    }
+    if (!currentTitanRecapData || !currentTitanRecapData.daily || currentTitanRecapData.daily.length === 0) {
+      renderTitanWarningBanner({
+        severity: 'warning',
+        title: 'Belum ada data TITAN untuk diekspor',
+        message: 'Tidak ditemukan transaksi pada rentang tanggal yang dipilih. Ubah tanggal atau tampilkan semua riwayat terlebih dahulu.',
+        canSwap: false
+      });
+      return;
+    }
+    openTitanExcelPreviewModal(currentTitanRecapData);
+  });
+
   // Folder Auto-Watch Live Refresh Listener (also refreshes date dropdown for new store-day logs)
   window.posAPI.onFolderChanged((payload) => {
+    currentRecapData = null;
+    currentTitanRecapData = null;
+    recapRequestId++;
+    titanRequestId++;
+
     if (payload && Array.isArray(payload.availableDates)) {
       updateFolderUI(payload);
     }
@@ -1073,9 +1537,11 @@ async function initApp() {
     if (currentDate) {
       loadDate(currentDate, true);
     }
-    const recapEl = document.getElementById('viewRecap');
-    if (recapEl && !recapEl.classList.contains('hidden')) {
+    if (viewRecap && !viewRecap.classList.contains('hidden')) {
       loadRecap();
+    }
+    if (viewTitan && !viewTitan.classList.contains('hidden')) {
+      loadTitanRecap();
     }
   });
 
@@ -1154,7 +1620,9 @@ function updateFolderUI(data) {
 
 async function loadDate(dateKey, preserveActiveTab = false) {
   if (!dateKey) return;
+  const reqId = ++dateLoadRequestId;
   const res = await window.posAPI.loadDate(dateKey);
+  if (reqId !== dateLoadRequestId) return;
   if (res && Array.isArray(res.shifts)) {
     currentShifts = res.shifts;
     updateSubTabs();
@@ -1435,14 +1903,31 @@ function updateVarianceBadge(variance) {
   }
 }
 
+function scheduleSaveSimulation(simKey, payload) {
+  if (!simKey || typeof window === 'undefined' || !window.posAPI?.saveSimulation) return;
+  const prevTimer = simSaveTimers.get(simKey);
+  if (prevTimer) clearTimeout(prevTimer);
+  const timer = setTimeout(() => {
+    simSaveTimers.delete(simKey);
+    window.posAPI.saveSimulation(payload);
+  }, 250);
+  simSaveTimers.set(simKey, timer);
+}
+
 function updateSimulationVariance(kasAktual) {
   if (currentActiveShift === GRAND_TOTAL_TAB) return;
   const activeData = currentShifts[currentActiveShift];
   if (!activeData || activeData.isClosed) return;
 
   const tunai = activeData.tunai || 0;
-  const variance = kasAktual - tunai;
-  activeData.kasAktual = kasAktual;
+  let normalizedKas = null;
+  let variance = null;
+  if (kasAktual !== null && kasAktual !== undefined && kasAktual !== '' && Number.isFinite(Number(kasAktual))) {
+    normalizedKas = Math.max(0, Number(kasAktual));
+    variance = normalizedKas - tunai;
+  }
+
+  activeData.kasAktual = normalizedKas;
   activeData.variance = variance;
   updateVarianceBadge(variance);
 
@@ -1450,11 +1935,11 @@ function updateSimulationVariance(kasAktual) {
   if (dateKey) {
     const simKey = `${dateKey}_${activeData.shift || (currentActiveShift + 1)}`;
     const denoms = getDenominationCounts();
-    activeData.simulatedKasAktual = kasAktual;
+    activeData.simulatedKasAktual = normalizedKas;
     activeData.simulatedDenominations = denoms;
-    window.posAPI?.saveSimulation({
+    scheduleSaveSimulation(simKey, {
       simKey,
-      kasAktual,
+      kasAktual: normalizedKas,
       denominations: denoms
     });
   }
@@ -1480,8 +1965,14 @@ function calculateDenominationsTotal(syncToInput = false) {
   if (syncToInput) {
     const inputKasAktual = document.getElementById('inputKasAktual');
     if (inputKasAktual && !inputKasAktual.readOnly) {
-      inputKasAktual.value = total;
-      updateSimulationVariance(total);
+      const hasAnyDenomInput = Array.from(document.querySelectorAll('.denom-input')).some(inp => String(inp.value || '').trim() !== '');
+      if (!hasAnyDenomInput) {
+        inputKasAktual.value = '';
+        updateSimulationVariance(null);
+      } else {
+        inputKasAktual.value = total;
+        updateSimulationVariance(total);
+      }
     }
   }
   return total;
@@ -1491,7 +1982,8 @@ function getDenominationCounts() {
   const counts = {};
   document.querySelectorAll('.denom-input').forEach(input => {
     const nom = input.dataset.denom;
-    counts[nom] = parseInt(input.value, 10) || 0;
+    const parsed = parseInt(input.value, 10);
+    counts[nom] = Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
   });
   return counts;
 }
@@ -1627,10 +2119,11 @@ function renderShiftAuditPanel() {
       const amt = p.allocatedAmount ?? p.rawAmount ?? r.finalTotal ?? 0;
       if (p.type === 'VOUCHER' || p.type === 'POINT_BELANJA') {
         voucherSum += amt;
+        const standaloneLabel = p.type === 'POINT_BELANJA' ? '100% Point' : '100% Voucher';
         const paired = payments
           .filter(other => other !== p)
           .map(other => `${shortTokenForPayment(other.type)} ${formatRupiah(other.allocatedAmount ?? other.rawAmount ?? 0)}`)
-          .join(' + ') || '100% Voucher';
+          .join(' + ') || standaloneLabel;
         vouchers.push({ receipt: r, amount: amt, type: p.type, paired });
       } else if (p.type === 'CREDIT_CARD' || p.type === 'DEBIT_CARD') {
         edcSum += amt;
@@ -1975,8 +2468,9 @@ async function loadRecap() {
     return;
   }
 
+  const reqId = ++recapRequestId;
   const res = await window.posAPI?.getPeriodRecap({ startDate, endDate });
-  if (!res) return;
+  if (reqId !== recapRequestId || !res) return;
 
   if (res.error === 'REVERSED_DATE_RANGE') {
     renderRecapWarningBanner({
@@ -2034,8 +2528,12 @@ function openExcelPreviewModal(recapData) {
   const modal = document.getElementById('excelPreviewModal');
   if (!modal || !recapData) return;
 
+  currentExcelPreviewMode = 'recap';
   currentPreviewSheet = 'daily';
   previewShowAllRows = false;
+
+  document.getElementById('excelPreviewTabsRecap')?.classList.remove('hidden');
+  document.getElementById('excelPreviewTabsTitan')?.classList.add('hidden');
 
   const summary = buildExcelPreviewSummary(recapData);
 
@@ -2060,7 +2558,7 @@ function openExcelPreviewModal(recapData) {
       : '4 Sheet siap diekspor dengan format warna, header beku, dan baris GRAND TOTAL.';
   }
 
-  document.querySelectorAll('#excelPreviewTabs .xls-sheet-tab').forEach(t => {
+  document.querySelectorAll('#excelPreviewTabsRecap .xls-sheet-tab').forEach(t => {
     t.classList.toggle('active', t.dataset.sheet === 'daily');
   });
 
@@ -2069,6 +2567,10 @@ function openExcelPreviewModal(recapData) {
 }
 
 function renderExcelPreviewSheet() {
+  if (currentExcelPreviewMode === 'titan') {
+    renderTitanExcelPreviewSheet();
+    return;
+  }
   const container = document.getElementById('excelPreviewBody');
   if (!container || !currentRecapData) return;
 
@@ -2449,7 +2951,12 @@ function renderExcelPreviewSheet() {
 }
 
 async function executeConfirmedExcelExport() {
-  if (!currentRecapData || !Array.isArray(currentRecapData.daily) || currentRecapData.daily.length === 0) return;
+  const isTitan = currentExcelPreviewMode === 'titan';
+  if (isTitan) {
+    if (!currentTitanRecapData || !Array.isArray(currentTitanRecapData.daily) || currentTitanRecapData.daily.length === 0) return;
+  } else {
+    if (!currentRecapData || !Array.isArray(currentRecapData.daily) || currentRecapData.daily.length === 0) return;
+  }
 
   const btnBottom = document.getElementById('btnConfirmExportExcel');
   const btnTop = document.getElementById('btnConfirmExportExcelTop');
@@ -2460,11 +2967,15 @@ async function executeConfirmedExcelExport() {
   if (statusEl) {
     statusEl.className = 'text-xs font-medium';
     statusEl.style.color = 'var(--primary-text)';
-    statusEl.textContent = 'Membuka dialog simpan & membuat workbook Excel 4-sheet berwarna...';
+    statusEl.textContent = isTitan
+      ? 'Membuka dialog simpan & membuat workbook Excel TITAN 3-sheet berwarna...'
+      : 'Membuka dialog simpan & membuat workbook Excel 4-sheet berwarna...';
   }
 
   try {
-    const res = await window.posAPI.exportExcel(currentRecapData);
+    const res = isTitan
+      ? await window.posAPI.exportTitanExcel(currentTitanRecapData)
+      : await window.posAPI.exportExcel(currentRecapData);
     if (res && res.success) {
       if (statusEl) {
         statusEl.className = 'pill-success px-2.5 py-1 rounded-md text-xs font-semibold';
@@ -2579,7 +3090,7 @@ function renderPeriodSalesChart() {
   const W = 920;
   const H = 230;
   const padL = 74;
-  const padR = 24;
+  const padR = 40;
   const padT = 18;
   const padB = 34;
   const plotW = W - padL - padR;
@@ -2893,7 +3404,7 @@ function renderPeriodTable(res) {
         if (matchedOpt) {
           select.value = matchedOpt.value;
           loadDate(matchedOpt.value);
-          document.getElementById('btnViewDaily')?.click();
+          switchMainView('daily');
         }
       }
     });
@@ -2939,6 +3450,998 @@ function renderPeriodTable(res) {
 }
 
 // ============================================================================
+// VIEW 3: REKAP BARANG KELUAR TITAN / TTN (PLU 74*) CONTROLLER
+// ============================================================================
+
+function setTitanGranularityUI(gran) {
+  currentTitanGranularity = gran;
+  const granMap = {
+    btnTitanGranDaily: 'daily',
+    btnTitanGranWeekly: 'weekly',
+    btnTitanGranMonthly: 'monthly',
+    btnTitanGranQuarterly: 'quarterly',
+    btnTitanGranSemiannual: 'semiannual',
+    btnTitanGranYearly: 'yearly'
+  };
+  Object.entries(granMap).forEach(([id, value]) => {
+    document.getElementById(id)?.classList.toggle('active', value === gran);
+  });
+}
+
+function switchTitanSubTab(tabName) {
+  currentTitanSubTab = tabName === 'daily' ? 'daily' : 'sku';
+  const tTabSku = document.getElementById('tTabSku');
+  const tTabDaily = document.getElementById('tTabDaily');
+  const skuPanel = document.getElementById('titanSkuPanel');
+  const dailyPanel = document.getElementById('titanDailyPanel');
+
+  if (currentTitanSubTab === 'daily') {
+    tTabSku?.classList.remove('active');
+    tTabDaily?.classList.add('active');
+    skuPanel?.classList.add('hidden');
+    dailyPanel?.classList.remove('hidden');
+  } else {
+    tTabDaily?.classList.remove('active');
+    tTabSku?.classList.add('active');
+    dailyPanel?.classList.add('hidden');
+    skuPanel?.classList.remove('hidden');
+  }
+}
+
+function renderTitanWarningBanner(info) {
+  const banner = document.getElementById('titanDateWarningBanner');
+  const titleEl = document.getElementById('titanDateWarningTitle');
+  const textEl = document.getElementById('titanDateWarningText');
+  const btnSwap = document.getElementById('btnSwapTitanDates');
+  const inputStart = document.getElementById('titanStartDate');
+  const inputEnd = document.getElementById('titanEndDate');
+  if (!banner) return;
+
+  if (!info || info.severity === 'none') {
+    banner.classList.add('hidden');
+    inputStart?.classList.remove('ui-input-invalid');
+    inputEnd?.classList.remove('ui-input-invalid');
+    return;
+  }
+
+  const toneCls = info.severity === 'danger' ? 'pill-danger' : 'pill-warning';
+  banner.className = `${toneCls} rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs flex-shrink-0`;
+  if (titleEl) titleEl.textContent = info.title || 'Periksa rentang tanggal';
+  if (textEl) textEl.textContent = info.message || '';
+  if (btnSwap) btnSwap.classList.toggle('hidden', !info.canSwap);
+
+  const isInvalid = info.severity === 'danger';
+  inputStart?.classList.toggle('ui-input-invalid', isInvalid);
+  inputEnd?.classList.toggle('ui-input-invalid', isInvalid);
+}
+
+function applyTitanDateValidationUI() {
+  const startDate = document.getElementById('titanStartDate')?.value || '';
+  const endDate = document.getElementById('titanEndDate')?.value || '';
+  const res = validateRecapDateRange(startDate, endDate, currentAvailableDates);
+  renderTitanWarningBanner(res);
+  return res;
+}
+
+async function loadTitanRecap() {
+  const startDate = document.getElementById('titanStartDate')?.value || '';
+  const endDate = document.getElementById('titanEndDate')?.value || '';
+
+  const validation = validateRecapDateRange(startDate, endDate, currentAvailableDates);
+  renderTitanWarningBanner(validation);
+  if (!validation.valid) {
+    return;
+  }
+
+  if (!window.posAPI?.getTitanRecap) return;
+
+  const reqId = ++titanRequestId;
+  const res = await window.posAPI.getTitanRecap({ startDate, endDate });
+  if (reqId !== titanRequestId || !res) return;
+
+  if (res.error === 'REVERSED_DATE_RANGE') {
+    renderTitanWarningBanner({
+      severity: 'danger',
+      title: 'Pemilihan tanggal terbalik',
+      message: res.message || 'Tanggal mulai tidak boleh lebih besar daripada tanggal sampai.',
+      canSwap: true
+    });
+    return;
+  }
+  if (!Array.isArray(res.daily)) return;
+
+  currentTitanRecapData = res;
+
+  if (!userSelectedTitanGranularity) {
+    const dayCount = res.daily.length;
+    setTitanGranularityUI(dayCount > 365 ? 'quarterly' : (dayCount > 90 ? 'monthly' : 'weekly'));
+  }
+
+  if (res.daily.length === 0 && (startDate || endDate)) {
+    const availRange = res.meta?.availableRange;
+    const rangeHint = availRange && availRange.minDate && availRange.maxDate
+      ? ` Data log tersedia di folder ini: ${formatStdDateDisplay(availRange.minDate)} s/d ${formatStdDateDisplay(availRange.maxDate)}.`
+      : '';
+    renderTitanWarningBanner({
+      severity: 'warning',
+      title: 'Tidak ada transaksi di rentang tanggal ini',
+      message: `Rentang ${startDate ? formatStdDateDisplay(startDate) : 'awal'} s/d ${endDate ? formatStdDateDisplay(endDate) : 'akhir'} tidak memiliki file log.${rangeHint}`,
+      canSwap: false
+    });
+  } else if (res.meta && res.meta.skippedFiles > 0) {
+    renderTitanWarningBanner({
+      severity: 'warning',
+      title: `${res.meta.skippedFiles} file log dilewati sementara`,
+      message: 'Sebagian file sedang ditulis/dikunci oleh mesin kasir atau tidak terbaca. Klik "Tampilkan" lagi dalam beberapa detik.',
+      canSwap: false
+    });
+  } else if (validation.severity === 'none') {
+    renderTitanWarningBanner({ severity: 'none' });
+  }
+
+  renderTitanKpis(res);
+  renderTitanTrendChart();
+  renderTitanSkuTable();
+  renderTitanDailyTable(res);
+}
+
+function renderTitanKpis(res) {
+  const totals = res?.totals || {};
+  const setText = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+
+  setText('titanKpiNetSales', formatRupiah(totals.netSales || 0));
+  setText('titanKpiSharePct', `${totals.titanSharePct || 0}% dari Omzet Toko`);
+
+  setText('titanKpiQtyOut', `${formatQty(totals.totalQtyOut || 0)} pcs`);
+  setText('titanKpiAvgQtyDay', `Rata2 ${formatQty(totals.avgQtyPerDay || 0)} pcs/hari`);
+
+  setText('titanKpiUniqueSkus', `${totals.totalSkus || 0} SKU`);
+  setText('titanKpiTxLines', `${(totals.totalTxLines || 0).toLocaleString('id-ID')} baris item`);
+
+  setText('titanKpiAvgSalesDay', formatRupiah(totals.avgNetSalesPerDay || 0));
+  setText('titanKpiActiveDays', `${totals.activeDays || 0} / ${totals.totalDays || 0} hari aktif`);
+
+  setText('titanKpiGrossSales', formatRupiah(totals.grossSales || 0));
+  setText('titanKpiDiscount', `Diskon: ${formatRupiah(totals.totalDiscount || 0)}`);
+
+  const topSku = totals.topSku || null;
+  const topNameEl = document.getElementById('titanKpiTopSkuName');
+  if (topNameEl) {
+    topNameEl.textContent = topSku ? (topSku.name || topSku.plu || '-') : '-';
+    topNameEl.title = topSku ? `${topSku.plu ? topSku.plu + ' · ' : ''}${topSku.name || ''}` : '';
+  }
+  setText(
+    'titanKpiTopSkuMeta',
+    topSku ? `${formatQty(topSku.qtyOut || 0)} pcs · ${formatRupiah(topSku.netSales || 0)}` : '0 pcs · Rp 0'
+  );
+}
+
+function renderTitanTrendChart() {
+  const svg = document.getElementById('titanTrendChartSvg');
+  const legendRow = document.getElementById('titanChartLegendRow');
+  const peakBadge = document.getElementById('titanChartPeakBadge');
+  const tooltip = document.getElementById('titanChartTooltip');
+  if (!svg) return;
+
+  tooltip?.classList.add('hidden');
+  const series = aggregateTitanChartData(currentTitanRecapData, currentTitanGranularity);
+
+  const W = 920;
+  const H = 230;
+  const padL = 74;
+  const padR = 40;
+  const padT = 18;
+  const padB = 34;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const colGrid = getCssVar('--chart-grid', '#eaecf0');
+  const colLabel = getCssVar('--chart-label', '#667085');
+  const colCrosshair = getCssVar('--chart-crosshair', '#98a2b3');
+  const colTeal = getCssVar('--teal', '#0d9488');
+  const colPrimary = getCssVar('--primary', '#2563eb');
+  const colIndigo = getCssVar('--indigo', '#4f46e5');
+  const colSurface = getCssVar('--surface', '#ffffff');
+
+  if (series.length === 0) {
+    if (peakBadge) peakBadge.textContent = 'Puncak: -';
+    if (legendRow) legendRow.innerHTML = '';
+    svg.innerHTML = `
+      <text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="${colLabel}" font-size="12" font-family="system-ui, sans-serif">
+        Belum ada data barang keluar TITAN pada rentang tanggal ini.
+      </text>
+    `;
+    return;
+  }
+
+  const isQtyMode = currentTitanSeries === 'qty';
+  const mainColor = isQtyMode ? colIndigo : colTeal;
+
+  let peak = series[0];
+  for (const pt of series) {
+    const curVal = isQtyMode ? (pt.totalQtyOut || 0) : (pt.netSales || 0);
+    const peakVal = isQtyMode ? (peak.totalQtyOut || 0) : (peak.netSales || 0);
+    if (curVal > peakVal) peak = pt;
+  }
+  if (peakBadge) {
+    peakBadge.textContent = isQtyMode
+      ? `Puncak: ${peak.label} (${formatQty(peak.totalQtyOut)} pcs)`
+      : `Puncak: ${peak.label} (${formatRupiah(peak.netSales)})`;
+  }
+
+  if (legendRow) {
+    if (isQtyMode) {
+      legendRow.innerHTML = `
+        <span class="inline-flex items-center gap-1.5">
+          <span class="w-2.5 h-0.5 rounded-full" style="background:${colIndigo};"></span>
+          <span>Qty Barang Keluar (Pcs)</span>
+        </span>
+      `;
+    } else {
+      legendRow.innerHTML = `
+        <span class="inline-flex items-center gap-1.5">
+          <span class="w-2.5 h-0.5 rounded-full" style="background:${colTeal};"></span>
+          <span>Omzet Bersih TITAN</span>
+        </span>
+        <span class="inline-flex items-center gap-1.5">
+          <span class="w-2.5 h-0.5 rounded-full" style="background:${colPrimary};border-top:1px dashed ${colPrimary};"></span>
+          <span>Omzet Kotor (Sebelum Diskon)</span>
+        </span>
+      `;
+    }
+  }
+
+  let rawMax = 0;
+  for (const pt of series) {
+    if (isQtyMode) {
+      rawMax = Math.max(rawMax, pt.totalQtyOut || 0);
+    } else {
+      rawMax = Math.max(rawMax, pt.netSales || 0, pt.grossSales || 0);
+    }
+  }
+  if (rawMax <= 0) rawMax = isQtyMode ? 10 : 100000;
+  const maxY = rawMax * 1.14;
+
+  const getX = (i) => {
+    if (series.length === 1) return padL + plotW / 2;
+    return padL + (i / (series.length - 1)) * plotW;
+  };
+  const getY = (val) => padT + plotH - (Math.max(0, Number(val) || 0) / maxY) * plotH;
+
+  const parts = [];
+  parts.push(`
+    <defs>
+      <linearGradient id="titanAreaGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="${mainColor}" stop-opacity="0.20"></stop>
+        <stop offset="100%" stop-color="${mainColor}" stop-opacity="0.00"></stop>
+      </linearGradient>
+    </defs>
+  `);
+
+  const ticks = 4;
+  for (let t = 0; t <= ticks; t++) {
+    const ratio = t / ticks;
+    const val = maxY * (1 - ratio);
+    const y = padT + ratio * plotH;
+    const yLabel = isQtyMode ? `${formatQtyCompact(val)} pcs` : formatRupiahCompact(val);
+    parts.push(`<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${colGrid}" stroke-width="1" stroke-dasharray="${t === ticks ? '' : '3 3'}"/>`);
+    parts.push(`<text x="${padL - 10}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="${colLabel}" font-size="10.5" font-family="ui-monospace, Consolas, monospace">${escapeHtml(yLabel)}</text>`);
+  }
+
+  const maxLabels = 9;
+  const step = Math.max(1, Math.ceil(series.length / maxLabels));
+  series.forEach((pt, i) => {
+    const isLast = i === series.length - 1;
+    const tooCloseToLast = !isLast && series.length > maxLabels && (series.length - 1 - i) < Math.max(2, Math.ceil(step * 0.7));
+    const show = isLast || ((i % step === 0) && !tooCloseToLast);
+    if (!show) return;
+    const x = getX(i);
+    parts.push(`<text x="${x.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="${colLabel}" font-size="10.5" font-family="ui-monospace, Consolas, monospace">${escapeHtml(pt.shortLabel)}</text>`);
+  });
+
+  const ptsMain = series.map((pt, i) => ({
+    x: getX(i),
+    y: getY(isQtyMode ? pt.totalQtyOut : pt.netSales)
+  }));
+
+  if (series.length > 1) {
+    const linePath = buildSmoothSvgPath(ptsMain);
+    const areaPath = `${linePath} L ${ptsMain[ptsMain.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${ptsMain[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
+    parts.push(`<path d="${areaPath}" fill="url(#titanAreaGrad)"/>`);
+    parts.push(`<path d="${linePath}" fill="none" stroke="${mainColor}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`);
+
+    if (!isQtyMode) {
+      const ptsGross = series.map((pt, i) => ({ x: getX(i), y: getY(pt.grossSales) }));
+      parts.push(`<path d="${buildSmoothSvgPath(ptsGross)}" fill="none" stroke="${colPrimary}" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.75"/>`);
+    }
+  } else {
+    const p0 = ptsMain[0];
+    parts.push(`<line x1="${padL}" y1="${p0.y.toFixed(1)}" x2="${W - padR}" y2="${p0.y.toFixed(1)}" stroke="${mainColor}" stroke-width="1.4" stroke-dasharray="5 4" opacity="0.5"/>`);
+    parts.push(`<rect x="${(p0.x - 28).toFixed(1)}" y="${p0.y.toFixed(1)}" width="56" height="${(padT + plotH - p0.y).toFixed(1)}" rx="6" fill="url(#titanAreaGrad)"/>`);
+  }
+
+  ptsMain.forEach((p, i) => {
+    parts.push(`<circle class="chart-dot" data-idx="${i}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${series.length === 1 ? 5.5 : 3.5}" fill="${colSurface}" stroke="${mainColor}" stroke-width="2.2"/>`);
+  });
+
+  parts.push(`<line id="titanChartCrosshairLine" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="${colCrosshair}" stroke-width="1" stroke-dasharray="3 3" visibility="hidden"/>`);
+
+  const colW = series.length > 1 ? plotW / (series.length - 1) : plotW;
+  series.forEach((pt, i) => {
+    const x = getX(i);
+    const rx = Math.max(padL, x - colW / 2);
+    const rw = Math.min(W - padR, x + colW / 2) - rx;
+    parts.push(`<rect class="titan-hit-zone" data-idx="${i}" x="${rx.toFixed(1)}" y="${padT}" width="${Math.max(12, rw).toFixed(1)}" height="${plotH}" fill="transparent" style="cursor:crosshair;"/>`);
+  });
+
+  svg.innerHTML = parts.join('');
+
+  const crosshair = svg.querySelector('#titanChartCrosshairLine');
+  const hitZones = svg.querySelectorAll('.titan-hit-zone');
+
+  const showPoint = (idx) => {
+    const pt = series[idx];
+    if (!pt || !tooltip) return;
+    const prev = idx > 0 ? series[idx - 1] : null;
+    const x = getX(idx);
+
+    if (crosshair) {
+      crosshair.setAttribute('x1', x.toFixed(1));
+      crosshair.setAttribute('x2', x.toFixed(1));
+      crosshair.setAttribute('visibility', 'visible');
+    }
+
+    let deltaHtml = '';
+    const metricCur = isQtyMode ? (pt.totalQtyOut || 0) : (pt.netSales || 0);
+    const metricPrev = prev ? (isQtyMode ? (prev.totalQtyOut || 0) : (prev.netSales || 0)) : 0;
+    if (prev && metricPrev > 0) {
+      const diffPct = Math.round(((metricCur - metricPrev) / metricPrev) * 1000) / 10;
+      const isUp = diffPct >= 0;
+      const cls = isUp ? 'pill-success' : 'pill-danger';
+      deltaHtml = `<span class="${cls} px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold">${isUp ? '+' : ''}${diffPct}%</span>`;
+    }
+
+    tooltip.innerHTML = `
+      <div class="flex items-center justify-between gap-2 pb-1.5 border-b ui-border">
+        <div>
+          <div class="font-bold ui-text">${escapeHtml(pt.label)}</div>
+          <div class="text-[11px] ui-text-muted font-mono">${pt.days} hari · ${pt.totalSkusSold} SKU terjual</div>
+        </div>
+        ${deltaHtml}
+      </div>
+      <div class="space-y-1 font-mono text-[11px] tnum">
+        <div class="flex justify-between"><span style="color:var(--teal-text);">Omzet Bersih TITAN</span><strong class="ui-text">${formatRupiah(pt.netSales)}</strong></div>
+        <div class="flex justify-between"><span style="color:var(--indigo-text);">Qty Keluar</span><strong>${formatQty(pt.totalQtyOut)} pcs</strong></div>
+        <div class="flex justify-between"><span class="ui-text-muted">Omzet Kotor</span><span>${formatRupiah(pt.grossSales)}</span></div>
+        <div class="flex justify-between"><span style="color:var(--danger-text);">Diskon Item</span><span>${formatRupiah(pt.totalDiscount)}</span></div>
+        <div class="flex justify-between"><span class="ui-text-muted">Total Omzet Toko</span><span>${formatRupiah(pt.storeTotalSales)}</span></div>
+        <div class="flex justify-between"><span class="ui-text-secondary">Kontribusi Toko</span><strong>${pt.titanSharePct || 0}%</strong></div>
+      </div>
+    `;
+
+    if (x > W * 0.58) {
+      tooltip.style.right = 'auto';
+      tooltip.style.left = '82px';
+    } else {
+      tooltip.style.left = 'auto';
+      tooltip.style.right = '14px';
+    }
+    tooltip.classList.remove('hidden');
+  };
+
+  hitZones.forEach(zone => {
+    zone.addEventListener('mouseenter', () => {
+      const idx = parseInt(zone.getAttribute('data-idx'), 10);
+      if (!Number.isNaN(idx)) showPoint(idx);
+    });
+  });
+
+  svg.onmouseleave = () => {
+    if (crosshair) crosshair.setAttribute('visibility', 'hidden');
+    tooltip?.classList.add('hidden');
+  };
+}
+
+function renderTitanSkuTable() {
+  const tbody = document.getElementById('tbodyTitanSkus');
+  const tfoot = document.getElementById('tfootTitanSkus');
+  const tabCountEl = document.getElementById('lblTitanSkuTabCount');
+  if (!tbody) return;
+
+  tbody.innerHTML = '';
+  if (tfoot) tfoot.innerHTML = '';
+
+  const allSkus = Array.isArray(currentTitanRecapData?.skus) ? currentTitanRecapData.skus : [];
+  const q = (currentTitanSearch || '').toLowerCase().trim();
+
+  let filtered = q
+    ? allSkus.filter(s =>
+        String(s.plu || '').toLowerCase().includes(q) ||
+        String(s.name || '').toLowerCase().includes(q)
+      )
+    : [...allSkus];
+
+  const sortMode = currentTitanSort || 'omzet';
+  filtered.sort((a, b) => {
+    if (sortMode === 'qty') {
+      return (b.qtyOut - a.qtyOut) || (b.netSales - a.netSales) || String(a.plu || '').localeCompare(String(b.plu || ''));
+    }
+    if (sortMode === 'plu') {
+      return String(a.plu || '').localeCompare(String(b.plu || '')) || (b.netSales - a.netSales);
+    }
+    if (sortMode === 'name') {
+      return String(a.name || '').localeCompare(String(b.name || '')) || (b.netSales - a.netSales);
+    }
+    return (b.netSales - a.netSales) || (b.qtyOut - a.qtyOut) || String(a.plu || '').localeCompare(String(b.plu || ''));
+  });
+
+  if (tabCountEl) {
+    tabCountEl.textContent = filtered.length === allSkus.length
+      ? `(${allSkus.length})`
+      : `(${filtered.length}/${allSkus.length})`;
+  }
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="11" class="p-8 text-center ui-text-muted">
+          ${allSkus.length === 0 ? 'Tidak ada barang keluar TITAN pada rentang tanggal ini.' : 'Tidak ada SKU TITAN yang cocok dengan pencarian Anda.'}
+        </td>
+      </tr>`;
+    return;
+  }
+
+  let sumTx = 0;
+  let sumQty = 0;
+  let sumGross = 0;
+  let sumDisc = 0;
+  let sumNet = 0;
+  let sumShare = 0;
+
+  filtered.forEach((sku, idx) => {
+    sumTx += sku.txCount || 0;
+    sumQty += sku.qtyOut || 0;
+    sumGross += sku.grossSales || 0;
+    sumDisc += sku.itemDiscount || 0;
+    sumNet += sku.netSales || 0;
+    sumShare += sku.shareOfTitanPct || 0;
+
+    const tr = document.createElement('tr');
+    tr.className = 'titan-row cursor-pointer text-xs';
+    tr.title = `Klik untuk melihat seluruh struk penjualan ${sku.name || sku.plu}`;
+
+    const avgDay = Number(sku.avgQtyPerDay || 0).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const discVal = sku.itemDiscount || 0;
+
+    tr.innerHTML = `
+      <td class="py-2 px-2.5 text-center ui-text-muted">${idx + 1}</td>
+      <td class="py-2 px-2.5 font-semibold whitespace-nowrap" style="color:var(--primary-text);">${escapeHtml(sku.plu || '-')}</td>
+      <td class="py-2 px-2.5 font-sans font-medium ui-text">${escapeHtml(sku.name || '-')}</td>
+      <td class="py-2 px-2.5 text-right ui-text-secondary whitespace-nowrap">${formatRupiah(sku.lastPrice || 0)}</td>
+      <td class="py-2 px-2.5 text-center ui-text-secondary">${sku.txCount || 0}</td>
+      <td class="py-2 px-2.5 text-right font-bold whitespace-nowrap" style="color:var(--indigo-text);">${formatQty(sku.qtyOut || 0)}</td>
+      <td class="py-2 px-2.5 text-right ui-text-muted whitespace-nowrap">${avgDay}</td>
+      <td class="py-2 px-2.5 text-right ui-text-secondary whitespace-nowrap">${formatRupiah(sku.grossSales || 0)}</td>
+      <td class="py-2 px-2.5 text-right whitespace-nowrap" style="color:${discVal > 0 ? 'var(--danger-text)' : 'var(--text-faint)'};">${formatRupiah(discVal)}</td>
+      <td class="py-2 px-2.5 text-right font-bold ui-text whitespace-nowrap">${formatRupiah(sku.netSales || 0)}</td>
+      <td class="py-2 px-2.5 text-right whitespace-nowrap" style="color:var(--teal-text);">${Number(sku.shareOfTitanPct || 0).toFixed(1)}%</td>
+    `;
+
+    tr.addEventListener('click', () => openTitanSkuReceiptsModal(sku));
+    tbody.appendChild(tr);
+  });
+
+  const avgTotalPerDay = Number(currentTitanRecapData?.totals?.avgQtyPerDay || 0).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const shareDisplay = filtered.length === allSkus.length && allSkus.length > 0 ? '100.0%' : `${(Math.round(sumShare * 10) / 10).toFixed(1)}%`;
+
+  if (tfoot) {
+    tfoot.innerHTML = `
+      <tr class="text-xs">
+        <td colspan="3" class="py-2.5 px-2.5 uppercase tracking-wider whitespace-nowrap" style="color:var(--primary-text);">GRAND TOTAL (${filtered.length} SKU)</td>
+        <td class="py-2.5 px-2.5 text-right ui-text-muted">-</td>
+        <td class="py-2.5 px-2.5 text-center ui-text">${sumTx}</td>
+        <td class="py-2.5 px-2.5 text-right whitespace-nowrap" style="color:var(--indigo-text);">${formatQty(Math.round(sumQty * 1000) / 1000)}</td>
+        <td class="py-2.5 px-2.5 text-right ui-text-muted whitespace-nowrap">${avgTotalPerDay}</td>
+        <td class="py-2.5 px-2.5 text-right ui-text whitespace-nowrap">${formatRupiah(sumGross)}</td>
+        <td class="py-2.5 px-2.5 text-right whitespace-nowrap" style="color:var(--danger-text);">${formatRupiah(sumDisc)}</td>
+        <td class="py-2.5 px-2.5 text-right ui-text whitespace-nowrap">${formatRupiah(sumNet)}</td>
+        <td class="py-2.5 px-2.5 text-right whitespace-nowrap" style="color:var(--teal-text);">${shareDisplay}</td>
+      </tr>
+    `;
+  }
+}
+
+function renderTitanDailyTable(res) {
+  const tbody = document.getElementById('tbodyTitanDaily');
+  const tfoot = document.getElementById('tfootTitanDaily');
+  const tabCountEl = document.getElementById('lblTitanDailyTabCount');
+  if (!tbody) return;
+
+  tbody.innerHTML = '';
+  if (tfoot) tfoot.innerHTML = '';
+
+  const daily = Array.isArray(res?.daily) ? res.daily : [];
+  if (tabCountEl) tabCountEl.textContent = `(${daily.length})`;
+
+  if (daily.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="9" class="p-8 text-center ui-text-muted">Tidak ada data harian TITAN pada rentang tanggal yang dipilih.</td></tr>';
+    return;
+  }
+
+  const sortedDaily = [...daily].sort((a, b) =>
+    toStandardDateKey(a.dateKey || a.tanggal).localeCompare(toStandardDateKey(b.dateKey || b.tanggal))
+  );
+
+  let sumShift = 0;
+  let sumSkus = 0;
+  let sumQty = 0;
+  let sumGross = 0;
+  let sumDisc = 0;
+  let sumNet = 0;
+  let sumStore = 0;
+
+  sortedDaily.forEach(d => {
+    sumShift += d.shiftCount || 0;
+    sumSkus += d.totalSkusSold || 0;
+    sumQty += d.totalQtyOut || 0;
+    sumGross += d.grossSales || 0;
+    sumDisc += d.totalDiscount || 0;
+    sumNet += d.netSales || 0;
+    sumStore += d.storeTotalSales || 0;
+
+    const tr = document.createElement('tr');
+    tr.className = 'titan-row cursor-pointer text-xs';
+    tr.title = `Klik untuk membuka Dashboard Harian tanggal ${d.tanggal}`;
+
+    const share = d.storeTotalSales > 0 ? Math.round(((d.netSales || 0) / d.storeTotalSales) * 1000) / 10 : (d.titanSharePct || 0);
+    const discVal = d.totalDiscount || 0;
+
+    tr.innerHTML = `
+      <td class="py-2 px-2.5 font-semibold ui-text whitespace-nowrap">${escapeHtml(d.tanggal || '-')}</td>
+      <td class="py-2 px-2 text-center ui-text-muted">${d.shiftCount || '-'}</td>
+      <td class="py-2 px-2 text-center ui-text-secondary">${d.totalSkusSold || 0}</td>
+      <td class="py-2 px-2.5 text-right font-bold whitespace-nowrap" style="color:var(--indigo-text);">${formatQty(d.totalQtyOut || 0)}</td>
+      <td class="py-2 px-2.5 text-right ui-text-secondary whitespace-nowrap">${formatRupiah(d.grossSales || 0)}</td>
+      <td class="py-2 px-2.5 text-right whitespace-nowrap" style="color:${discVal > 0 ? 'var(--danger-text)' : 'var(--text-faint)'};">${formatRupiah(discVal)}</td>
+      <td class="py-2 px-2.5 text-right font-bold whitespace-nowrap" style="color:var(--teal-text);">${formatRupiah(d.netSales || 0)}</td>
+      <td class="py-2 px-2.5 text-right ui-text-muted whitespace-nowrap">${formatRupiah(d.storeTotalSales || 0)}</td>
+      <td class="py-2 px-2.5 text-right font-semibold ui-text whitespace-nowrap">${share.toFixed(1)}%</td>
+    `;
+
+    tr.addEventListener('click', () => {
+      const key = toStandardDateKey(d.dateKey || d.tanggal);
+      const select = document.getElementById('dateSelect');
+      if (select && key) {
+        const matchedOpt = Array.from(select.options).find(o => toStandardDateKey(o.value) === key);
+        if (matchedOpt) {
+          select.value = matchedOpt.value;
+          loadDate(matchedOpt.value);
+          switchMainView('daily');
+        }
+      }
+    });
+
+    tbody.appendChild(tr);
+  });
+
+  const weightedShare = sumStore > 0 ? Math.round((sumNet / sumStore) * 1000) / 10 : 0;
+  const totalUniqueSkus = res?.totals?.totalSkus ?? sumSkus;
+
+  if (tfoot) {
+    tfoot.innerHTML = `
+      <tr class="text-xs">
+        <td class="py-2.5 px-2.5 uppercase tracking-wider whitespace-nowrap" style="color:var(--primary-text);">GRAND TOTAL (${sortedDaily.length} Hari)</td>
+        <td class="py-2.5 px-2 text-center ui-text">${sumShift}</td>
+        <td class="py-2.5 px-2 text-center ui-text" title="Total SKU unik">${totalUniqueSkus}</td>
+        <td class="py-2.5 px-2.5 text-right whitespace-nowrap" style="color:var(--indigo-text);">${formatQty(Math.round(sumQty * 1000) / 1000)}</td>
+        <td class="py-2.5 px-2.5 text-right ui-text whitespace-nowrap">${formatRupiah(sumGross)}</td>
+        <td class="py-2.5 px-2.5 text-right whitespace-nowrap" style="color:var(--danger-text);">${formatRupiah(sumDisc)}</td>
+        <td class="py-2.5 px-2.5 text-right whitespace-nowrap" style="color:var(--teal-text);">${formatRupiah(sumNet)}</td>
+        <td class="py-2.5 px-2.5 text-right ui-text-muted whitespace-nowrap">${formatRupiah(sumStore)}</td>
+        <td class="py-2.5 px-2.5 text-right ui-text whitespace-nowrap">${weightedShare.toFixed(1)}%</td>
+      </tr>
+    `;
+  }
+}
+
+async function openTitanSkuReceiptsModal(sku) {
+  const modal = document.getElementById('titanSkuReceiptsModal');
+  const titleEl = document.getElementById('titanSkuModalTitle');
+  const subEl = document.getElementById('titanSkuModalSubtitle');
+  const listEl = document.getElementById('titanSkuModalList');
+  if (!modal || !listEl || !sku) return;
+
+  if (titleEl) {
+    titleEl.textContent = `${sku.plu ? sku.plu + ' · ' : ''}${sku.name || 'Produk TITAN'}`;
+  }
+  if (subEl) {
+    subEl.textContent = `${formatQty(sku.qtyOut || 0)} pcs · ${sku.txCount || 0} struk · Omzet Bersih ${formatRupiah(sku.netSales || 0)}`;
+  }
+  listEl.innerHTML = '<div class="p-6 text-center ui-text-muted">Memuat riwayat struk asli dari log POS...</div>';
+  modal.classList.remove('hidden');
+
+  if (!window.posAPI?.getTitanSkuReceipts) {
+    listEl.innerHTML = '<div class="p-6 text-center ui-text-muted">API drill-down struk tidak tersedia.</div>';
+    return;
+  }
+
+  const reqId = ++titanSkuModalRequestId;
+  const startDate = document.getElementById('titanStartDate')?.value || '';
+  const endDate = document.getElementById('titanEndDate')?.value || '';
+  const res = await window.posAPI.getTitanSkuReceipts({
+    plu: sku.plu || '',
+    name: sku.name || '',
+    startDate,
+    endDate
+  });
+  if (reqId !== titanSkuModalRequestId) return;
+
+  if (!res || res.error) {
+    listEl.innerHTML = `<div class="p-6 text-center" style="color:var(--danger-text);">${escapeHtml(res?.error || 'Gagal memuat riwayat struk.')}</div>`;
+    return;
+  }
+
+  const receipts = Array.isArray(res.receipts) ? res.receipts : [];
+  if (subEl) {
+    subEl.textContent = `${receipts.length} struk ditemukan · ${formatQty(sku.qtyOut || 0)} pcs · Klik baris untuk inspeksi struk asli (.TXT)`;
+  }
+
+  if (receipts.length === 0) {
+    listEl.innerHTML = '<div class="p-6 text-center ui-text-muted">Tidak ada struk ditemukan pada rentang tanggal ini.</div>';
+    return;
+  }
+
+  listEl.innerHTML = '';
+  receipts.forEach(r => {
+    const row = document.createElement('div');
+    row.className = 'receipt-row cursor-pointer px-4 py-2.5 flex items-center justify-between gap-3';
+    const discNote = (r.discount || 0) > 0
+      ? ` <span class="pill-danger px-1.5 py-0.5 rounded text-[10px]">Disc -${formatRupiah(r.discount)}</span>`
+      : '';
+    row.innerHTML = `
+      <div class="min-w-0">
+        <div class="flex items-center gap-2 flex-wrap font-mono">
+          <span class="font-bold" style="color:var(--primary-text);">#${escapeHtml(r.receiptNumber || r.receiptIndex || '-')}</span>
+          <span class="ui-text-secondary">${escapeHtml(r.tanggal || '-')}</span>
+          <span class="pill-neutral px-1.5 py-0.5 rounded text-[10px]">Shift ${escapeHtml(r.shift != null ? r.shift : '-')}</span>
+          <span class="ui-text-muted">${escapeHtml(r.time || '-')}</span>
+          ${discNote}
+        </div>
+        <div class="text-[11px] ui-text-muted mt-0.5 font-mono">
+          Qty: <strong class="ui-text">${formatQty(r.qty || 0)} pcs</strong> @ ${formatRupiah(r.unitPrice || 0)} · Total Struk: ${formatRupiah(r.finalTotal || 0)}
+        </div>
+      </div>
+      <div class="text-right flex-shrink-0 font-mono">
+        <div class="font-bold" style="color:var(--teal-text);">${formatRupiah(r.itemTotal || 0)}</div>
+        <div class="text-[10px] ui-text-muted">Lihat Struk &rarr;</div>
+      </div>
+    `;
+    row.addEventListener('click', () => openReceiptModal(r));
+    listEl.appendChild(row);
+  });
+}
+
+function buildTitanExcelPreviewSummary(titanData) {
+  const daily = Array.isArray(titanData?.daily) ? titanData.daily : [];
+  const skus = Array.isArray(titanData?.skus) ? titanData.skus : [];
+  const totals = titanData?.totals || {};
+  const normStart = toStandardDateKey(titanData?.startDate);
+  const normEnd = toStandardDateKey(titanData?.endDate);
+
+  let periodText = 'Semua Riwayat';
+  let suggestedFilename = 'Rekap_TITAN_Semua_Riwayat.xlsx';
+
+  if (normStart && normEnd) {
+    periodText = `${formatStdDateDisplay(normStart)} s/d ${formatStdDateDisplay(normEnd)}`;
+    suggestedFilename = normStart === normEnd
+      ? `Rekap_TITAN_${normStart}.xlsx`
+      : `Rekap_TITAN_${normStart}_sd_${normEnd}.xlsx`;
+  } else if (daily.length > 0) {
+    const first = toStandardDateKey(daily[0].dateKey || daily[0].tanggal);
+    const last = toStandardDateKey(daily[daily.length - 1].dateKey || daily[daily.length - 1].tanggal);
+    if (first && last) {
+      periodText = first === last
+        ? formatStdDateDisplay(first)
+        : `${formatStdDateDisplay(first)} s/d ${formatStdDateDisplay(last)}`;
+      suggestedFilename = first === last
+        ? `Rekap_TITAN_${first}.xlsx`
+        : `Rekap_TITAN_${first}_sd_${last}.xlsx`;
+    }
+  }
+
+  return {
+    periodText,
+    suggestedFilename,
+    skuCount: skus.length,
+    dailyCount: daily.length,
+    totalQtyOut: totals.totalQtyOut || 0,
+    netSales: totals.netSales || 0
+  };
+}
+
+function openTitanExcelPreviewModal(titanData) {
+  const modal = document.getElementById('excelPreviewModal');
+  if (!modal || !titanData) return;
+
+  currentExcelPreviewMode = 'titan';
+  currentPreviewSheet = 'titan_sku';
+  previewShowAllRows = false;
+
+  document.getElementById('excelPreviewTabsRecap')?.classList.add('hidden');
+  document.getElementById('excelPreviewTabsTitan')?.classList.remove('hidden');
+
+  const summary = buildTitanExcelPreviewSummary(titanData);
+
+  const fnPill = document.getElementById('excelPreviewFilenamePill');
+  if (fnPill) fnPill.textContent = summary.suggestedFilename;
+
+  const sub = document.getElementById('excelPreviewSubtitle');
+  if (sub) {
+    sub.textContent = `TITAN (PLU 74*) · Periode: ${summary.periodText} · ${summary.skuCount} SKU · ${formatQty(summary.totalQtyOut)} pcs · ${formatRupiah(summary.netSales)}`;
+  }
+
+  const setTxt = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
+  setTxt('xlsTabBadgeTitanSku', `(${summary.skuCount})`);
+  setTxt('xlsTabBadgeTitanDaily', `(${summary.dailyCount})`);
+
+  const statusEl = document.getElementById('excelPreviewStatus');
+  if (statusEl) {
+    statusEl.className = 'text-xs ui-text-muted font-medium';
+    statusEl.textContent = '3 Sheet TITAN siap diekspor dengan format warna, header beku, dan baris GRAND TOTAL.';
+  }
+
+  document.querySelectorAll('#excelPreviewTabsTitan .xls-sheet-tab').forEach(t => {
+    t.classList.toggle('active', t.dataset.sheet === 'titan_sku');
+  });
+
+  renderTitanExcelPreviewSheet();
+  modal.classList.remove('hidden');
+}
+
+function renderTitanExcelPreviewSheet() {
+  const container = document.getElementById('excelPreviewBody');
+  if (!container || !currentTitanRecapData) return;
+
+  const summary = buildTitanExcelPreviewSummary(currentTitanRecapData);
+  const totals = currentTitanRecapData.totals || {};
+  const nowStr = new Date().toLocaleString('id-ID');
+
+  const wrapTitanSheetPaper = (sheetTitle, tableHtml) => `
+    <div class="xls-sheet-paper">
+      <div class="xls-banner font-bold text-sm tracking-tight">OMI POS — REKAP BARANG KELUAR TITAN / TTN (PLU 74*)</div>
+      <div class="xls-banner-sub">${escapeHtml(sheetTitle)}</div>
+      <div class="xls-banner-meta font-mono">Periode: ${escapeHtml(summary.periodText)} &nbsp;|&nbsp; Preview: ${escapeHtml(nowStr)} &nbsp;|&nbsp; 100% Offline Read-Only</div>
+      <div class="overflow-x-auto">${tableHtml}</div>
+    </div>
+  `;
+
+  if (currentPreviewSheet === 'titan_sku') {
+    const allSkus = Array.isArray(currentTitanRecapData.skus) ? currentTitanRecapData.skus : [];
+    const visible = previewShowAllRows ? allSkus : allSkus.slice(0, PREVIEW_ROW_CAP);
+    const truncated = allSkus.length > visible.length;
+
+    let sumTx = 0, sumQty = 0, sumGross = 0, sumDisc = 0, sumNet = 0;
+    for (const s of allSkus) {
+      sumTx += s.txCount || 0;
+      sumQty += s.qtyOut || 0;
+      sumGross += s.grossSales || 0;
+      sumDisc += s.itemDiscount || 0;
+      sumNet += s.netSales || 0;
+    }
+
+    const bodyRows = visible.map((s, idx) => `
+      <tr class="font-mono">
+        <td class="text-center ui-text-muted">${idx + 1}</td>
+        <td class="font-semibold" style="color:var(--primary-text);">${escapeHtml(s.plu || '-')}</td>
+        <td class="font-sans font-medium ui-text">${escapeHtml(s.name || '-')}</td>
+        <td class="text-right">${formatRupiah(s.lastPrice || 0)}</td>
+        <td class="text-center">${s.txCount || 0}</td>
+        <td class="text-right font-bold" style="color:var(--indigo-text);">${formatQty(s.qtyOut || 0)}</td>
+        <td class="text-right ui-text-muted">${Number(s.avgQtyPerDay || 0).toFixed(2)}</td>
+        <td class="text-right">${formatRupiah(s.grossSales || 0)}</td>
+        <td class="text-right" style="color:${(s.itemDiscount || 0) > 0 ? 'var(--danger-text)' : 'var(--text-faint)'};">${formatRupiah(s.itemDiscount || 0)}</td>
+        <td class="text-right font-bold ui-text">${formatRupiah(s.netSales || 0)}</td>
+        <td class="text-right" style="color:var(--teal-text);">${Number(s.shareOfTitanPct || 0).toFixed(1)}%</td>
+      </tr>
+    `).join('') || '<tr><td colspan="11" class="text-center py-6 ui-text-muted">Belum ada data SKU TITAN.</td></tr>';
+
+    const capRow = truncated
+      ? `<tr><td colspan="11" class="text-center py-2.5 ui-subtle"><span class="ui-text-muted">Menampilkan ${visible.length} dari ${allSkus.length} SKU (file Excel akan mengekspor seluruh ${allSkus.length} SKU).</span> <button type="button" id="btnPreviewShowAll" class="ui-btn-secondary ml-2 px-2 py-0.5 rounded text-[11px] font-semibold">Tampilkan Semua</button></td></tr>`
+      : '';
+
+    const tableHtml = `
+      <table class="xls-table">
+        <thead>
+          <tr>
+            <th class="xls-th-navy text-center">No</th>
+            <th class="xls-th-navy text-left">PLU</th>
+            <th class="xls-th-navy text-left">Nama Barang TITAN</th>
+            <th class="xls-th-navy text-right">Harga Jual</th>
+            <th class="xls-th-navy text-center">Jml Struk</th>
+            <th class="xls-th-navy text-right">Total Qty Keluar</th>
+            <th class="xls-th-navy text-right">Rata2/Hari</th>
+            <th class="xls-th-navy text-right">Omzet Kotor</th>
+            <th class="xls-th-navy text-right">Diskon</th>
+            <th class="xls-th-navy text-right">Omzet Bersih</th>
+            <th class="xls-th-navy text-right">% Porsi TITAN</th>
+          </tr>
+        </thead>
+        <tbody>${bodyRows}${capRow}</tbody>
+        <tfoot>
+          <tr class="xls-total-row font-mono">
+            <td colspan="3" class="text-center">GRAND TOTAL (${allSkus.length} SKU)</td>
+            <td class="text-right">-</td>
+            <td class="text-center">${sumTx}</td>
+            <td class="text-right">${formatQty(Math.round(sumQty * 1000) / 1000)}</td>
+            <td class="text-right">${Number(totals.avgQtyPerDay || 0).toFixed(2)}</td>
+            <td class="text-right">${formatRupiah(sumGross)}</td>
+            <td class="text-right">${formatRupiah(sumDisc)}</td>
+            <td class="text-right">${formatRupiah(sumNet)}</td>
+            <td class="text-right">${allSkus.length > 0 ? '100.0%' : '0.0%'}</td>
+          </tr>
+        </tfoot>
+      </table>
+    `;
+    container.innerHTML = wrapTitanSheetPaper('SHEET 1 — REKAP BARANG KELUAR TITAN PER SKU (PLU 74*)', tableHtml);
+  } else if (currentPreviewSheet === 'titan_daily') {
+    const allDaily = [...(currentTitanRecapData.daily || [])].sort((a, b) =>
+      toStandardDateKey(a.dateKey || a.tanggal).localeCompare(toStandardDateKey(b.dateKey || b.tanggal))
+    );
+    const visible = previewShowAllRows ? allDaily : allDaily.slice(0, PREVIEW_ROW_CAP);
+    const truncated = allDaily.length > visible.length;
+
+    let sumShift = 0, sumSkus = 0, sumQty = 0, sumGross = 0, sumDisc = 0, sumNet = 0, sumStore = 0;
+    for (const d of allDaily) {
+      sumShift += d.shiftCount || 0;
+      sumSkus += d.totalSkusSold || 0;
+      sumQty += d.totalQtyOut || 0;
+      sumGross += d.grossSales || 0;
+      sumDisc += d.totalDiscount || 0;
+      sumNet += d.netSales || 0;
+      sumStore += d.storeTotalSales || 0;
+    }
+
+    const bodyRows = visible.map(d => {
+      const share = d.storeTotalSales > 0 ? Math.round(((d.netSales || 0) / d.storeTotalSales) * 1000) / 10 : (d.titanSharePct || 0);
+      return `
+        <tr class="font-mono">
+          <td class="text-center font-semibold ui-text">${escapeHtml(d.tanggal || '-')}</td>
+          <td class="text-center">${d.shiftCount || 0}</td>
+          <td class="text-center">${d.totalSkusSold || 0}</td>
+          <td class="text-right font-bold" style="color:var(--indigo-text);">${formatQty(d.totalQtyOut || 0)}</td>
+          <td class="text-right">${formatRupiah(d.grossSales || 0)}</td>
+          <td class="text-right" style="color:${(d.totalDiscount || 0) > 0 ? 'var(--danger-text)' : 'var(--text-faint)'};">${formatRupiah(d.totalDiscount || 0)}</td>
+          <td class="text-right font-bold" style="color:var(--teal-text);">${formatRupiah(d.netSales || 0)}</td>
+          <td class="text-right ui-text-muted">${formatRupiah(d.storeTotalSales || 0)}</td>
+          <td class="text-right font-semibold">${share.toFixed(1)}%</td>
+        </tr>
+      `;
+    }).join('') || '<tr><td colspan="9" class="text-center py-6 ui-text-muted">Belum ada data harian TITAN.</td></tr>';
+
+    const capRow = truncated
+      ? `<tr><td colspan="9" class="text-center py-2.5 ui-subtle"><span class="ui-text-muted">Menampilkan ${visible.length} dari ${allDaily.length} hari.</span> <button type="button" id="btnPreviewShowAll" class="ui-btn-secondary ml-2 px-2 py-0.5 rounded text-[11px] font-semibold">Tampilkan Semua</button></td></tr>`
+      : '';
+
+    const weightedShare = sumStore > 0 ? Math.round((sumNet / sumStore) * 1000) / 10 : 0;
+    const tableHtml = `
+      <table class="xls-table">
+        <thead>
+          <tr>
+            <th class="xls-th-navy text-center">Tanggal</th>
+            <th class="xls-th-navy text-center">Shift</th>
+            <th class="xls-th-navy text-center">SKU Terjual</th>
+            <th class="xls-th-navy text-right">Qty Keluar</th>
+            <th class="xls-th-navy text-right">Omzet Kotor</th>
+            <th class="xls-th-navy text-right">Diskon</th>
+            <th class="xls-th-navy text-right">Omzet Bersih TITAN</th>
+            <th class="xls-th-navy text-right">Total Omzet Toko</th>
+            <th class="xls-th-navy text-right">% Kontribusi Toko</th>
+          </tr>
+        </thead>
+        <tbody>${bodyRows}${capRow}</tbody>
+        <tfoot>
+          <tr class="xls-total-row font-mono">
+            <td class="text-center">GRAND TOTAL</td>
+            <td class="text-center">${sumShift}</td>
+            <td class="text-center">${totals.totalSkus ?? sumSkus}</td>
+            <td class="text-right">${formatQty(Math.round(sumQty * 1000) / 1000)}</td>
+            <td class="text-right">${formatRupiah(sumGross)}</td>
+            <td class="text-right">${formatRupiah(sumDisc)}</td>
+            <td class="text-right">${formatRupiah(sumNet)}</td>
+            <td class="text-right">${formatRupiah(sumStore)}</td>
+            <td class="text-right">${weightedShare.toFixed(1)}%</td>
+          </tr>
+        </tfoot>
+      </table>
+    `;
+    container.innerHTML = wrapTitanSheetPaper('SHEET 2 — REKAP HARIAN BARANG KELUAR TITAN', tableHtml);
+  } else {
+    const buildPeriodicTitanBlock = (title, typeLabel, rows, headerCls, badgeStyle) => {
+      const list = Array.isArray(rows) ? rows : [];
+      let sDays = 0, sQty = 0, sGross = 0, sDisc = 0, sNet = 0, sStore = 0;
+      const trs = list.map(item => {
+        sDays += item.days || 0;
+        sQty += item.totalQtyOut || 0;
+        sGross += item.grossSales || 0;
+        sDisc += item.totalDiscount || 0;
+        sNet += item.netSales || 0;
+        sStore += item.storeTotalSales || 0;
+        const pct = item.storeTotalSales > 0 ? Math.round(((item.netSales || 0) / item.storeTotalSales) * 1000) / 10 : (item.titanSharePct || 0);
+        return `
+          <tr class="font-mono">
+            <td class="ui-text-muted">${escapeHtml(typeLabel)}</td>
+            <td class="font-semibold ui-text">${escapeHtml(item.period || item.label || '-')}</td>
+            <td class="text-center">${item.days || 0}</td>
+            <td class="text-center">${item.totalSkusSold || 0}</td>
+            <td class="text-right font-bold" style="color:var(--indigo-text);">${formatQty(item.totalQtyOut || 0)}</td>
+            <td class="text-right">${formatRupiah(item.grossSales || 0)}</td>
+            <td class="text-right" style="color:${(item.totalDiscount || 0) > 0 ? 'var(--danger-text)' : 'var(--text-faint)'};">${formatRupiah(item.totalDiscount || 0)}</td>
+            <td class="text-right font-bold" style="color:var(--teal-text);">${formatRupiah(item.netSales || 0)}</td>
+            <td class="text-right font-semibold">${pct.toFixed(1)}%</td>
+          </tr>
+        `;
+      }).join('');
+      const totPct = sStore > 0 ? Math.round((sNet / sStore) * 1000) / 10 : 0;
+      return `
+        <div class="xls-section-bar" style="${badgeStyle}">${escapeHtml(title)}</div>
+        <table class="xls-table">
+          <thead>
+            <tr>
+              <th class="${headerCls} text-left">Tipe Periode</th>
+              <th class="${headerCls} text-left">Periode</th>
+              <th class="${headerCls} text-center">Hari</th>
+              <th class="${headerCls} text-center">SKU Terjual</th>
+              <th class="${headerCls} text-right">Qty Keluar</th>
+              <th class="${headerCls} text-right">Omzet Kotor</th>
+              <th class="${headerCls} text-right">Diskon</th>
+              <th class="${headerCls} text-right">Omzet Bersih TITAN</th>
+              <th class="${headerCls} text-right">% Kontribusi Toko</th>
+            </tr>
+          </thead>
+          <tbody>${trs || '<tr><td colspan="9" class="text-center py-4 ui-text-muted">Belum ada data.</td></tr>'}</tbody>
+          <tfoot>
+            <tr class="xls-total-row font-mono">
+              <td colspan="2">TOTAL</td>
+              <td class="text-center">${sDays}</td>
+              <td class="text-center">-</td>
+              <td class="text-right">${formatQty(Math.round(sQty * 1000) / 1000)}</td>
+              <td class="text-right">${formatRupiah(sGross)}</td>
+              <td class="text-right">${formatRupiah(sDisc)}</td>
+              <td class="text-right">${formatRupiah(sNet)}</td>
+              <td class="text-right">${totPct.toFixed(1)}%</td>
+            </tr>
+          </tfoot>
+        </table>
+      `;
+    };
+
+    const weekly = aggregateTitanChartData(currentTitanRecapData, 'weekly');
+    const monthly = aggregateTitanChartData(currentTitanRecapData, 'monthly');
+    const quarterly = aggregateTitanChartData(currentTitanRecapData, 'quarterly');
+    const semiannual = aggregateTitanChartData(currentTitanRecapData, 'semiannual');
+    const yearly = aggregateTitanChartData(currentTitanRecapData, 'yearly');
+
+    const html = [
+      buildPeriodicTitanBlock('TABEL 1: REKAP BARANG KELUAR MINGGUAN', 'Mingguan', weekly, 'xls-th-navy', 'background:var(--primary-soft);color:var(--primary-text);'),
+      buildPeriodicTitanBlock('TABEL 2: REKAP BARANG KELUAR BULANAN', 'Bulanan', monthly, 'xls-th-teal', 'background:var(--teal-soft);color:var(--teal-text);'),
+      buildPeriodicTitanBlock('TABEL 3: REKAP BARANG KELUAR 3 BULANAN (KUARTAL)', '3 Bulanan', quarterly, 'xls-th-violet', 'background:var(--voucher-soft);color:var(--voucher-text);'),
+      buildPeriodicTitanBlock('TABEL 4: REKAP BARANG KELUAR 6 BULANAN (SEMESTER)', '6 Bulanan', semiannual, 'xls-th-amber', 'background:var(--amber-soft);color:var(--amber-text);'),
+      buildPeriodicTitanBlock('TABEL 5: REKAP BARANG KELUAR TAHUNAN', 'Tahunan', yearly, 'xls-th-slate', 'background:var(--slate-soft);color:var(--slate-text);')
+    ].join('<div class="h-3"></div>');
+
+    container.innerHTML = wrapTitanSheetPaper('SHEET 3 — REKAP PERIODIK TITAN (MINGGUAN, BULANAN, 3 BULAN, 6 BULAN, TAHUNAN)', html);
+  }
+
+  document.getElementById('btnPreviewShowAll')?.addEventListener('click', () => {
+    previewShowAllRows = true;
+    renderTitanExcelPreviewSheet();
+  });
+}
+
+// ============================================================================
 // CommonJS Exports for Automated QA & Regression Testing
 // ============================================================================
 if (typeof module !== 'undefined' && module.exports) {
@@ -2953,6 +4456,8 @@ if (typeof module !== 'undefined' && module.exports) {
     combineShifts,
     aggregateRecapForChart,
     validateRecapDateRange,
-    buildExcelPreviewSummary
+    buildExcelPreviewSummary,
+    aggregateTitanChartData,
+    computeTitanPresetRange
   };
 }
