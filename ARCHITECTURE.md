@@ -1,12 +1,27 @@
 # Technical Architecture & System Design Document
 ## OMI POS Log Analyzer & Shift Reconciliation Desktop Application
 
-- **Document Version**: 1.0.0
+- **Document Version**: 1.2.0 (Baseline 1.0.0 + Evolusi v1.1.0 & v1.2.0)
 - **Status**: Production Architecture & Engineering Specification
 - **Target Platform**: Windows x64 Portable Application (`.exe` via Electron.js)
 - **Operational Mode**: 100% Offline-First, Passive Read-Only Monitor
 - **Target Workspace**: `c:\aplikasi struk`
 - **Specification Baseline**: Product Requirements Document (PRD), Spec Miner Survey, POS Log Explorer Survey, Tech Environment Survey
+
+---
+
+## 0. Ringkasan Evolusi Arsitektur (v1.0.0 → v1.2.0)
+
+Dokumen spesifikasi dasar di bawah disusun pada baseline **v1.0.0**. Pada rilis produksi **v1.1.0** dan **v1.2.0**, sistem diperluas tanpa melanggar prinsip inti (**100% Offline**, **Strict Read-Only**, **Zero Native Compilation**, **Electron Sandbox**):
+
+| Area | Baseline v1.0.0 | Kondisi Produksi Terkini (v1.2.0) |
+| :--- | :--- | :--- |
+| **Modul Core Baru** | `parser`, `reconciler`, `watcher`, `cache`, `securityGuard`, `excelExporter` | Ditambah **`src/core/titanTracker.js`** (deteksi & agregasi `PLU 74*` / TITAN) dan **`src/core/targetTracker.js`** (kalender Senin–Minggu, model bulanan OMI, evaluasi Reach Target & SPD). |
+| **Preload Bridge (`preload.js`)** | Draft awal `window.electronAPI` | Implementasi produksi **`window.posAPI`** dengan kanal `pos:get-initial-state`, `pos:select-folder`, `pos:load-date`, `pos:save-simulation`, `pos:save-target`, `pos:get-period-recap`, `pos:export-excel`, `pos:get-titan-recap`, `pos:export-titan-excel`, `pos:get-titan-sku-receipts`, dan `pos:get-blocked-files`. |
+| **Cache & Config (`src/core/cache.js`)** | `pos_history_cache.json` v1 | **`HISTORY_CACHE_VERSION = 3`** menyimpan ringkasan harian, shift, audit, dan `titanDay`; `config.json` kini menyimpan `watchedFolder`, `theme`, dan `dailyTarget` (default `Rp 4.725.000`). |
+| **Styling & Grafik UI** | `styles.css` statis | **Tailwind CSS v3** dikompilasi lokal (`src/ui/input.css` → `src/ui/style.css`, 0% CDN), tema Light/Dark, grafik SVG 100% offline (termasuk garis target harian), 3 Head Bar (`Dashboard Harian`, `Rekap Periode`, `Rekap Barang TITAN`), serta Pop-up Preview Excel dinamis. |
+| **Ekspor Excel (`excelExporter.js`)** | `xlsx` 4-sheet dasar | **`xlsx-js-style`** berwarna dengan 2 mode: (1) **Laporan Sales Bulanan OMI** (1 sheet per bulan kalender penuh Senin–Minggu + kolom `LPP` kosong + rumus live `SUM`/`COUNTIF` + 3 sheet pendukung), dan (2) **TITAN 3-Sheet**. |
+| **Verifikasi Otomatis (`test-qa.js`)** | Tier 1–4 | **96/96 Automated QA Tests PASS (Tier 1–8)** ditambah GitHub Actions CI (`.github/workflows/ci.yml`) di `windows-latest`. |
 
 ---
 
