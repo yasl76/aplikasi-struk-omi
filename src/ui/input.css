@@ -554,3 +554,41 @@ html[data-theme="dark"] input[type="date"] {
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
 }
+
+/* Reach Target Progress Track */
+.ui-progress-track {
+  background-color: var(--surface-hover);
+  border: 1px solid var(--border);
+}
+
+/* Soft OMI Monthly Sales Sheet Preview Palette (Light & Dark Friendly) */
+.xls-omi-cream { background-color: #fef3c7 !important; color: #1e293b !important; border-color: #cbd5e1 !important; }
+.xls-omi-s1 { background-color: #dbeafe !important; color: #1e3a8a !important; border-color: #bfdbfe !important; }
+.xls-omi-s1-sub { background-color: #eff6ff !important; color: #1e3a8a !important; border-color: #bfdbfe !important; }
+.xls-omi-s2 { background-color: #ccfbf1 !important; color: #0f766e !important; border-color: #99f6e4 !important; }
+.xls-omi-s2-sub { background-color: #f0fdfa !important; color: #0f766e !important; border-color: #99f6e4 !important; }
+.xls-omi-tgt { background-color: #ede9fe !important; color: #4c1d95 !important; border-color: #ddd6fe !important; }
+.xls-omi-tgt-sub { background-color: #f5f3ff !important; color: #4c1d95 !important; border-color: #ddd6fe !important; }
+
+.xls-table tbody tr.xls-omi-sat td { background-color: #e2e8f0 !important; color: #1e293b; }
+.xls-table tbody tr.xls-omi-sun td { background-color: #fee2e2 !important; color: #991b1b; }
+.xls-table tbody tr.xls-omi-wtot td { background-color: #dcfce7 !important; color: #166534; font-weight: 700; border-top: 1px solid #86efac; }
+.xls-table tbody tr.xls-omi-wavg td { background-color: #eff6ff !important; color: #1d4ed8; font-weight: 700; border-bottom: 2px solid #93c5fd; }
+.xls-table tbody tr.xls-omi-mtot td { background-color: #bbf7d0 !important; color: #14532d; font-weight: 700; border-top: 2px solid #166534; border-bottom: 3px double #166534; }
+.xls-table tbody tr.xls-omi-mavg td { background-color: #dbeafe !important; color: #1e3a8a; font-weight: 700; border-bottom: 3px double #1e3a8a; }
+.xls-table tbody tr.xls-omi-spacer td { background-color: var(--surface-subtle) !important; padding: 3px !important; border-left: none; border-right: none; }
+
+html[data-theme="dark"] .xls-omi-cream { background-color: rgba(245, 158, 11, 0.24) !important; color: #fde68a !important; border-color: var(--border) !important; }
+html[data-theme="dark"] .xls-omi-s1 { background-color: rgba(59, 130, 246, 0.24) !important; color: #bfdbfe !important; border-color: var(--border) !important; }
+html[data-theme="dark"] .xls-omi-s1-sub { background-color: rgba(59, 130, 246, 0.14) !important; color: #93c5fd !important; border-color: var(--border) !important; }
+html[data-theme="dark"] .xls-omi-s2 { background-color: rgba(20, 184, 166, 0.24) !important; color: #99f6e4 !important; border-color: var(--border) !important; }
+html[data-theme="dark"] .xls-omi-s2-sub { background-color: rgba(20, 184, 166, 0.14) !important; color: #5eead4 !important; border-color: var(--border) !important; }
+html[data-theme="dark"] .xls-omi-tgt { background-color: rgba(139, 92, 246, 0.24) !important; color: #ddd6fe !important; border-color: var(--border) !important; }
+html[data-theme="dark"] .xls-omi-tgt-sub { background-color: rgba(139, 92, 246, 0.14) !important; color: #c4b5fd !important; border-color: var(--border) !important; }
+
+html[data-theme="dark"] .xls-table tbody tr.xls-omi-sat td { background-color: rgba(148, 163, 184, 0.18) !important; color: #e2e8f0; }
+html[data-theme="dark"] .xls-table tbody tr.xls-omi-sun td { background-color: rgba(244, 63, 94, 0.20) !important; color: #fda4af; }
+html[data-theme="dark"] .xls-table tbody tr.xls-omi-wtot td { background-color: rgba(16, 185, 129, 0.18) !important; color: #6ee7b7; border-top-color: rgba(16, 185, 129, 0.35); }
+html[data-theme="dark"] .xls-table tbody tr.xls-omi-wavg td { background-color: rgba(59, 130, 246, 0.16) !important; color: #93c5fd; border-bottom-color: rgba(59, 130, 246, 0.38); }
+html[data-theme="dark"] .xls-table tbody tr.xls-omi-mtot td { background-color: rgba(16, 185, 129, 0.26) !important; color: #a7f3d0; border-top-color: #10b981; border-bottom-color: #10b981; }
+html[data-theme="dark"] .xls-table tbody tr.xls-omi-mavg td { background-color: rgba(59, 130, 246, 0.25) !important; color: #bfdbfe; border-bottom-color: #3b82f6; }

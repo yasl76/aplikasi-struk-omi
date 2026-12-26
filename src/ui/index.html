@@ -188,6 +188,28 @@
       </div>
     </div>
 
+    <!-- Row 2.5: Compact Reach Target Harian Bar (Always reflects Full Day Net Sales vs Daily Target) -->
+    <div id="dailyTargetStrip" class="ui-card rounded-xl px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs flex-shrink-0">
+      <div class="flex items-center gap-3 min-w-0 flex-1">
+        <div class="flex items-center gap-1.5 flex-shrink-0">
+          <span id="dailyTargetDot" class="w-2 h-2 rounded-full flex-shrink-0" style="background:var(--primary);"></span>
+          <span class="font-semibold ui-text whitespace-nowrap">Reach Target Harian</span>
+        </div>
+        <div class="flex items-center gap-2 flex-1 min-w-[140px] max-w-[340px]">
+          <div class="ui-progress-track flex-1 h-2 rounded-full overflow-hidden">
+            <div id="dailyTargetBar" class="ui-progress-fill h-full rounded-full transition-all duration-300" style="width:0%;background:var(--primary);"></div>
+          </div>
+          <span id="dailyTargetPct" class="font-mono font-bold tnum ui-text whitespace-nowrap w-12 text-right">0.0%</span>
+        </div>
+        <span id="dailyTargetRatioText" class="font-mono tnum ui-text-secondary whitespace-nowrap">Rp 0 / Rp 4.725.000</span>
+        <span id="dailyTargetShiftNote" class="hidden xl:inline text-[11px] font-mono tnum ui-text-muted truncate"></span>
+      </div>
+      <div class="flex items-center gap-2 flex-shrink-0">
+        <span id="dailyTargetDeltaBadge" class="pill-neutral px-2.5 py-0.5 rounded-md font-mono font-semibold tnum whitespace-nowrap">Belum ada data</span>
+        <button type="button" id="btnEditDailyTarget" class="ui-btn-secondary px-2 py-0.5 rounded-md text-[11px] font-semibold" title="Ubah nominal target penjualan bersih harian">Ubah Target</button>
+      </div>
+    </div>
+
     <!-- Row 3: Main 2-Column Workspace (5 / 7 Split) -->
     <div class="flex-1 grid grid-cols-12 gap-3.5 min-h-0 overflow-hidden">
 
@@ -444,8 +466,8 @@
     <!-- Top Header Row -->
     <div class="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b ui-border flex-shrink-0">
       <div>
-        <h2 class="text-base font-bold ui-text">Rekapitulasi Keuangan &amp; Tren Penjualan</h2>
-        <p class="text-xs ui-text-muted mt-0.5">Grafik tren harian/mingguan/bulanan/tahunan, ringkasan lintas shift, serta ekspor laporan Excel 4-sheet berwarna.</p>
+        <h2 class="text-base font-bold ui-text">Rekapitulasi Keuangan, Performa SPD &amp; Tren Penjualan</h2>
+        <p class="text-xs ui-text-muted mt-0.5">Grafik tren &amp; target harian/bulanan (SPD), ringkasan lintas shift, serta ekspor Laporan Sales Bulanan OMI (.xlsx).</p>
       </div>
       <button id="btnExportExcel" class="btn-export ui-btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -500,6 +522,65 @@
         <button type="button" id="btnResetRecapDates" class="ui-btn-secondary px-2.5 py-1 rounded-md text-xs font-semibold">
           Tampilkan Semua Riwayat
         </button>
+      </div>
+    </div>
+
+    <!-- Performa SPD & Reach Target Panel (4-Column Metric Card) -->
+    <div id="recapTargetCard" class="ui-card rounded-xl overflow-hidden flex-shrink-0">
+      <div class="px-4 py-2 ui-subtle border-b ui-border flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="font-bold ui-text">Performa SPD &amp; Reach Target (Pendapatan Bersih)</span>
+          <span id="rpTargetBadgeDaily" class="pill-primary px-2 py-0.5 rounded-md font-mono text-[11px] font-semibold">Target Harian: Rp 4.725.000</span>
+        </div>
+        <button type="button" id="btnEditRecapTarget" class="ui-btn-secondary px-2.5 py-0.5 rounded-md text-[11px] font-semibold" title="Ubah nominal target harian">
+          Atur Target Harian
+        </button>
+      </div>
+      <div class="grid grid-cols-4 divide-x" style="border-color:var(--border);">
+        <!-- 1. SPD Aktual vs Target Harian -->
+        <div class="p-3 min-w-0" style="background:var(--surface-hero);">
+          <div class="flex items-center justify-between gap-1 text-xs">
+            <span class="font-medium ui-text-secondary truncate">SPD Aktual / Hari</span>
+            <span id="rpTargetSpdPct" class="font-mono text-[11px] font-bold tnum ui-text-muted">0.0%</span>
+          </div>
+          <div id="rpTargetSpdActual" class="mt-1 text-base font-bold font-mono tnum ui-text truncate">Rp 0</div>
+          <div class="mt-1 flex items-center gap-1.5">
+            <span id="rpTargetSpdDelta" class="pill-neutral px-1.5 py-0.5 rounded text-[10.5px] font-mono font-semibold tnum truncate">Rp 0 / hari</span>
+          </div>
+        </div>
+
+        <!-- 2. Target Bulanan (Target Harian x Total Hari Bulan) -->
+        <div class="p-3 min-w-0">
+          <div class="flex items-center justify-between gap-1 text-xs">
+            <span id="rpTargetMonthlyLabel" class="font-medium ui-text-secondary truncate">Target Bulanan</span>
+            <span id="rpTargetMonthlyPct" class="font-mono text-[11px] font-bold tnum ui-text-muted">0.0%</span>
+          </div>
+          <div id="rpTargetMonthlyVal" class="mt-1 text-base font-bold font-mono tnum ui-text truncate">Rp 0</div>
+          <div class="mt-1.5 ui-progress-track h-1.5 rounded-full overflow-hidden">
+            <div id="rpTargetMonthlyBar" class="ui-progress-fill h-full rounded-full transition-all duration-300" style="width:0%;background:var(--primary);"></div>
+          </div>
+          <div id="rpTargetMonthlySub" class="mt-1 text-[11px] font-mono tnum ui-text-muted truncate">Selisih: Rp 0</div>
+        </div>
+
+        <!-- 3. Pace Hari Aktif (Ideal untuk Rekap Mingguan & Tengah Bulan) -->
+        <div class="p-3 min-w-0">
+          <div class="flex items-center justify-between gap-1 text-xs">
+            <span id="rpTargetPaceLabel" class="font-medium ui-text-secondary truncate">Pace Hari Aktif</span>
+            <span id="rpTargetPacePct" class="font-mono text-[11px] font-bold tnum ui-text-muted">0.0%</span>
+          </div>
+          <div id="rpTargetPaceDelta" class="mt-1 text-base font-bold font-mono tnum ui-text truncate">Rp 0</div>
+          <div id="rpTargetPaceSub" class="mt-0.5 text-[11px] font-mono tnum ui-text-muted truncate">Target pace: Rp 0</div>
+        </div>
+
+        <!-- 4. Rasio Hari Tembus Target -->
+        <div class="p-3 min-w-0">
+          <div class="flex items-center justify-between gap-1 text-xs">
+            <span class="font-medium ui-text-secondary truncate">Hari Tembus Target</span>
+            <span id="rpTargetHitPct" class="font-mono text-[11px] font-bold tnum ui-text-muted">0.0%</span>
+          </div>
+          <div id="rpTargetHitDays" class="mt-1 text-base font-bold font-mono tnum ui-text truncate">0 / 0 Hari</div>
+          <div id="rpTargetHitSub" class="mt-0.5 text-[11px] font-mono tnum ui-text-muted truncate">Belum ada data</div>
+        </div>
       </div>
     </div>
 
@@ -594,13 +675,22 @@
       </div>
     </div>
 
-    <!-- Daily Recap Accounting Table -->
+    <!-- Daily Recap & Monthly SPD Sub-Tab Table Card -->
     <div class="ui-card rounded-xl overflow-hidden flex-shrink-0">
-      <div class="px-4 py-2 ui-subtle border-b ui-border flex items-center justify-between text-xs">
-        <span class="font-semibold ui-text-secondary">Rincian Harian (Urut Kronologis)</span>
-        <span id="lblRecapRowSummary" class="font-mono ui-text-muted">0 hari</span>
+      <div class="px-4 pt-2 ui-subtle border-b ui-border flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="flex items-center gap-5 font-semibold">
+          <button type="button" id="rpTabDaily" class="panel-tab active pb-2">
+            Rincian Harian (Urut Kronologis)
+          </button>
+          <button type="button" id="rpTabMonthly" class="panel-tab pb-2">
+            Performa SPD Bulanan <span id="lblRecapMonthlyTabCount" class="ml-1 font-mono font-normal ui-text-muted">(0)</span>
+          </button>
+        </div>
+        <span id="lblRecapRowSummary" class="pb-2 font-mono ui-text-muted">0 hari</span>
       </div>
-      <div class="overflow-x-auto max-h-[340px] overflow-y-auto">
+
+      <!-- SUB-TAB 1: RINCIAN HARIAN -->
+      <div id="recapDailyTablePanel" class="overflow-x-auto max-h-[360px] overflow-y-auto">
         <table class="w-full text-xs text-left">
           <thead class="ui-subtle ui-text-muted font-mono text-[11px] uppercase tracking-wider sticky top-0 border-b ui-border z-10">
             <tr>
@@ -608,6 +698,7 @@
               <th class="py-2 px-2 font-semibold text-center">Shift</th>
               <th class="py-2 px-2 font-semibold text-center">Struk</th>
               <th class="py-2 px-2.5 font-semibold text-right">Penj. Bersih</th>
+              <th class="py-2 px-2.5 font-semibold text-right">Target (+/-)</th>
               <th class="py-2 px-2.5 font-semibold text-right">Pulsa</th>
               <th class="py-2 px-2.5 font-semibold text-right">Diskon</th>
               <th class="py-2 px-2.5 font-semibold text-right">Tunai</th>
@@ -624,6 +715,32 @@
             <!-- Rendered via app.js -->
           </tbody>
           <tfoot id="tfootPeriodRecap" class="font-mono tnum sticky bottom-0 border-t-2 font-bold" style="background:var(--surface-total); border-color:var(--primary-border);">
+            <!-- Rendered via app.js -->
+          </tfoot>
+        </table>
+      </div>
+
+      <!-- SUB-TAB 2: PERFORMA SPD BULANAN -->
+      <div id="recapMonthlyTablePanel" class="hidden overflow-x-auto max-h-[360px] overflow-y-auto">
+        <table class="w-full text-xs text-left">
+          <thead class="ui-subtle ui-text-muted font-mono text-[11px] uppercase tracking-wider sticky top-0 border-b ui-border z-10">
+            <tr>
+              <th class="py-2 px-3 font-semibold">Bulan</th>
+              <th class="py-2 px-2.5 font-semibold text-center">Hari Aktif</th>
+              <th class="py-2 px-2.5 font-semibold text-center">Struk</th>
+              <th class="py-2 px-2.5 font-semibold text-right">Penj. Bersih POS</th>
+              <th class="py-2 px-2.5 font-semibold text-right">SPD Aktual</th>
+              <th class="py-2 px-2.5 font-semibold text-right">Selisih SPD/Hari</th>
+              <th class="py-2 px-2.5 font-semibold text-right">Target Bulanan</th>
+              <th class="py-2 px-2.5 font-semibold text-right">Selisih Target Bulan</th>
+              <th class="py-2 px-2.5 font-semibold text-right">% Capai</th>
+              <th class="py-2 px-2.5 font-semibold text-center">Hari Tercapai</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyPeriodMonthlySpd" class="divide-y font-mono tnum" style="border-color:var(--border);">
+            <!-- Rendered via app.js -->
+          </tbody>
+          <tfoot id="tfootPeriodMonthlySpd" class="font-mono tnum sticky bottom-0 border-t-2 font-bold" style="background:var(--surface-total); border-color:var(--primary-border);">
             <!-- Rendered via app.js -->
           </tfoot>
         </table>
@@ -1011,20 +1128,20 @@
         </div>
       </div>
 
-      <!-- Sheet Workbook Tab Bar (Recap 4-sheet & TITAN 3-sheet isolated cleanly) -->
+      <!-- Sheet Workbook Tab Bar (Recap Monthly OMI + 3 Supporting Sheets & TITAN 3-sheet isolated cleanly) -->
       <div id="excelPreviewTabs" class="px-4 pt-2 ui-subtle border-b ui-border flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-shrink-0">
         <div id="excelPreviewTabsRecap" class="flex items-center gap-1.5">
-          <button type="button" class="xls-sheet-tab active px-3 py-1.5 text-xs font-semibold" data-sheet="daily">
-            1. Rekap Harian <span id="xlsTabBadgeDaily" class="ml-1 font-mono text-[11px] opacity-75"></span>
-          </button>
+          <div id="excelPreviewMonthTabs" class="inline-flex items-center gap-1.5">
+            <!-- Dynamically populated with 1 tab per month (e.g. MEI-26, JUL-26, NOV-26) -->
+          </div>
           <button type="button" class="xls-sheet-tab px-3 py-1.5 text-xs font-semibold" data-sheet="shifts">
-            2. Rincian Per Shift <span id="xlsTabBadgeShifts" class="ml-1 font-mono text-[11px] opacity-75"></span>
+            Rincian Per Shift <span id="xlsTabBadgeShifts" class="ml-1 font-mono text-[11px] opacity-75"></span>
           </button>
           <button type="button" class="xls-sheet-tab px-3 py-1.5 text-xs font-semibold" data-sheet="periodic">
-            3. Mingguan, Bulanan &amp; Tahunan
+            Ringkasan &amp; Performa SPD
           </button>
           <button type="button" class="xls-sheet-tab px-3 py-1.5 text-xs font-semibold" data-sheet="audit">
-            4. Audit Kredit, EDC &amp; Voucher <span id="xlsTabBadgeAudit" class="ml-1 font-mono text-[11px] opacity-75"></span>
+            Audit Kredit &amp; Kartu EDC <span id="xlsTabBadgeAudit" class="ml-1 font-mono text-[11px] opacity-75"></span>
           </button>
         </div>
         <div id="excelPreviewTabsTitan" class="hidden flex items-center gap-1.5">
@@ -1048,13 +1165,54 @@
       <!-- Footer Status & Save Action -->
       <div class="px-5 py-2.5 border-t ui-border flex flex-wrap items-center justify-between gap-3 flex-shrink-0">
         <div id="excelPreviewStatus" class="text-xs ui-text-muted font-medium">
-          4 Sheet siap diekspor dengan format warna, header beku, dan baris GRAND TOTAL.
+          Workbook siap diekspor dengan format bulanan OMI, rumus aktif bebas error, dan performa target SPD.
         </div>
         <div class="flex items-center gap-2 flex-shrink-0">
           <button type="button" id="btnCancelExcelPreview" class="ui-btn-secondary px-3 py-1.5 rounded-lg text-xs font-medium">Batal</button>
           <button type="button" id="btnConfirmExportExcel" class="ui-btn-primary px-4 py-1.5 rounded-lg text-xs font-semibold">
             Simpan File Excel (.xlsx)
           </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- MODAL 5: PENGATURAN TARGET SALES HARIAN (PENDAPATAN BERSIH)            -->
+  <!-- ====================================================================== -->
+  <div id="targetConfigModal" class="modal ui-modal-backdrop fixed inset-0 flex items-center justify-center p-4 z-50 hidden">
+    <div class="ui-card rounded-xl w-full max-w-md flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-4 py-3 border-b ui-border flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-sm ui-text">Atur Target Sales Harian (Pendapatan Bersih)</h3>
+          <p class="text-[11px] ui-text-muted mt-0.5">Target bulanan otomatis = Target Harian × Total Hari Kalender Bulan</p>
+        </div>
+        <button type="button" id="btnCloseTargetModal" class="ui-btn-secondary text-xs px-2.5 py-1 rounded-md font-medium">Tutup</button>
+      </div>
+      <div class="p-4 space-y-3 text-xs">
+        <div class="space-y-1.5">
+          <label for="inputDailyTarget" class="font-semibold ui-text-secondary">Target Pendapatan Bersih Per Hari (Rp)</label>
+          <div class="ui-input rounded-lg flex items-center overflow-hidden">
+            <span class="px-2.5 py-1.5 font-mono font-semibold ui-text-muted ui-subtle border-r ui-border">Rp</span>
+            <input type="number" id="inputDailyTarget" min="1" step="25000" placeholder="4725000" class="w-full bg-transparent px-2.5 py-1.5 text-sm font-mono font-bold tnum ui-text outline-none">
+          </div>
+          <div id="targetConfigError" class="hidden text-[11px] font-medium" style="color:var(--danger-text);"></div>
+        </div>
+
+        <div class="ui-subtle border ui-border rounded-lg p-3 space-y-1.5 font-mono text-[11px] tnum">
+          <div class="font-sans font-semibold ui-text-secondary text-xs mb-1">Pratinjau Target Bulanan Otomatis:</div>
+          <div class="flex justify-between"><span class="ui-text-muted">Bulan 28 Hari (Feb)</span><strong id="targetPreview28" class="ui-text">Rp 132.300.000</strong></div>
+          <div class="flex justify-between"><span class="ui-text-muted">Bulan 30 Hari (Apr/Jun/Sep/Nov)</span><strong id="targetPreview30" class="ui-text">Rp 141.750.000</strong></div>
+          <div class="flex justify-between"><span class="ui-text-muted">Bulan 31 Hari (Jan/Mar/Mei/Jul/Agu/Okt/Des)</span><strong id="targetPreview31" class="ui-text">Rp 146.475.000</strong></div>
+        </div>
+      </div>
+      <div class="px-4 py-3 border-t ui-border flex items-center justify-between gap-2">
+        <button type="button" id="btnResetDefaultTarget" class="ui-btn-secondary px-2.5 py-1.5 rounded-lg text-xs font-medium">
+          Reset Default (Rp 4.725.000)
+        </button>
+        <div class="flex items-center gap-2">
+          <button type="button" id="btnCancelTargetModal" class="ui-btn-secondary px-3 py-1.5 rounded-lg text-xs font-medium">Batal</button>
+          <button type="button" id="btnSaveTargetModal" class="ui-btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold">Simpan Target</button>
         </div>
       </div>
     </div>

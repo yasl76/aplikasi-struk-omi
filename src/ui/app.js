@@ -5,12 +5,451 @@
 // ============================================================================
 
 const GRAND_TOTAL_TAB = 'GRAND_TOTAL';
+const DEFAULT_DAILY_TARGET = 4725000;
 
 const MONTH_SHORT_ID = {
   '01': 'Jan', '02': 'Feb', '03': 'Mar', '04': 'Apr',
   '05': 'Mei', '06': 'Jun', '07': 'Jul', '08': 'Agu',
   '09': 'Sep', '10': 'Okt', '11': 'Nov', '12': 'Des'
 };
+
+const MONTH_SHEET_SHORT_ARR = [
+  'JAN', 'FEB', 'MAR', 'APR', 'MEI', 'JUN',
+  'JUL', 'AGU', 'SEP', 'OKT', 'NOV', 'DES'
+];
+
+const MONTH_TITLE_ID_ARR = [
+  'JANUARI', 'FEBRUARI', 'MARET', 'APRIL', 'MEI', 'JUNI',
+  'JULI', 'AGUSTUS', 'SEPTEMBER', 'OKTOBER', 'NOVEMBER', 'DESEMBER'
+];
+
+const DAY_NAMES_ID_ARR = [
+  'MINGGU', 'SENIN', 'SELASA', 'RABU', 'KAMIS', "JUM'AT", 'SABTU'
+];
+
+function normalizeDailyTarget(val) {
+  if (val === null || val === undefined || val === '') return DEFAULT_DAILY_TARGET;
+  const num = Number(val);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_DAILY_TARGET;
+  return Math.round(num);
+}
+
+function getDaysInMonth(year, month1To12) {
+  const y = Number(year);
+  const m = Number(month1To12);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || m < 1 || m > 12) return 30;
+  return new Date(y, m, 0).getDate();
+}
+
+function getMonthlyTarget(year, month1To12, dailyTarget = DEFAULT_DAILY_TARGET) {
+  return normalizeDailyTarget(dailyTarget) * getDaysInMonth(year, month1To12);
+}
+
+function formatMonthSheetName(year, month1To12) {
+  const mIdx = Math.max(0, Math.min(11, (Number(month1To12) || 1) - 1));
+  return `${MONTH_SHEET_SHORT_ARR[mIdx]}-${String(year).slice(-2)}`;
+}
+
+function formatMonthLabel(year, month1To12) {
+  const mStr = String(Math.max(1, Math.min(12, Number(month1To12) || 1))).padStart(2, '0');
+  return `${MONTH_SHORT_ID[mStr] || mStr} ${year}`;
+}
+
+function formatMonthTitle(year, month1To12) {
+  const mIdx = Math.max(0, Math.min(11, (Number(month1To12) || 1) - 1));
+  return `${MONTH_TITLE_ID_ARR[mIdx]} ${year}`;
+}
+
+function getCalendarWeeksInMonth(year, month1To12) {
+  const y = Number(year);
+  const m = Number(month1To12);
+  const daysInMonth = getDaysInMonth(y, m);
+  const mm = String(m).padStart(2, '0');
+  const weeks = [];
+  let bucket = [];
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dt = new Date(y, m - 1, day);
+    const dow = dt.getDay();
+    const dd = String(day).padStart(2, '0');
+    bucket.push({
+      year: y,
+      month: m,
+      day,
+      dow,
+      dayName: DAY_NAMES_ID_ARR[dow],
+      isSaturday: dow === 6,
+      isSunday: dow === 0,
+      dateKey: `${y}${mm}${dd}`,
+      displayDate: `${dd}/${mm}/${y}`
+    });
+    if (dow === 0 || day === daysInMonth) {
+      weeks.push({
+        weekNo: weeks.length + 1,
+        startDay: bucket[0].day,
+        endDay: bucket[bucket.length - 1].day,
+        days: bucket
+      });
+      bucket = [];
+    }
+  }
+  return weeks;
+}
+
+function getCalendarWeekInMonth(dateStr) {
+  const std = toStandardDateKey(dateStr);
+  const y = std.length === 8 ? parseInt(std.substring(0, 4), 10) : 2026;
+  const m = std.length === 8 ? parseInt(std.substring(4, 6), 10) : 1;
+  const day = std.length === 8 ? parseInt(std.substring(6, 8), 10) : 1;
+  const firstDow = new Date(y, m - 1, 1).getDay();
+  const mondayOffset = (firstDow + 6) % 7;
+  const weekNo = Math.floor((day - 1 + mondayOffset) / 7) + 1;
+  const mm = String(m).padStart(2, '0');
+  const mShort = MONTH_SHORT_ID[mm] || mm;
+  return {
+    year: y,
+    month: m,
+    day,
+    weekNo,
+    monthKey: `${y}-${mm}`,
+    sortKey: `${y}-${mm}-W${weekNo}`,
+    label: `Minggu ${weekNo} (${mShort} ${y})`,
+    shortLabel: `M${weekNo} ${mShort}`
+  };
+}
+
+function evaluateDailyTarget(netSales, dailyTarget = DEFAULT_DAILY_TARGET, hasData = true) {
+  const target = normalizeDailyTarget(dailyTarget);
+  if (!hasData || netSales === null || netSales === undefined || Number.isNaN(Number(netSales))) {
+    return { actual: 0, target, diff: 0, pct: 0, reached: false, status: 'NO_DATA' };
+  }
+  const actual = Number(netSales) || 0;
+  const diff = actual - target;
+  const pct = target > 0 ? Math.round((actual / target) * 1000) / 10 : 0;
+  return {
+    actual,
+    target,
+    diff,
+    pct,
+    reached: actual >= target,
+    status: diff > 0 ? 'SURPLUS' : (diff === 0 ? 'ON_TARGET' : 'DEFICIT')
+  };
+}
+
+function computePeriodTargetPerformance(dailyRows, dailyTarget = DEFAULT_DAILY_TARGET) {
+  const target = normalizeDailyTarget(dailyTarget);
+  const rows = Array.isArray(dailyRows) ? dailyRows : [];
+  let activeDays = 0;
+  let daysReached = 0;
+  let totalNetSales = 0;
+  let bestDay = null;
+  let worstDay = null;
+  const monthMap = new Map();
+
+  for (const d of rows) {
+    const dk = toStandardDateKey(d.dateKey || d.tanggal);
+    const net = Number(d.penjBersihPOS) || 0;
+    if (net > 0) {
+      activeDays += 1;
+      totalNetSales += net;
+      if (net >= target) daysReached += 1;
+      if (!bestDay || net > bestDay.penjBersihPOS) {
+        bestDay = { tanggal: d.tanggal || dk, dateKey: dk, penjBersihPOS: net, diff: net - target };
+      }
+      if (!worstDay || net < worstDay.penjBersihPOS) {
+        worstDay = { tanggal: d.tanggal || dk, dateKey: dk, penjBersihPOS: net, diff: net - target };
+      }
+    }
+    if (dk.length === 8) {
+      const y = parseInt(dk.substring(0, 4), 10);
+      const m = parseInt(dk.substring(4, 6), 10);
+      const mKey = `${dk.substring(0, 4)}-${dk.substring(4, 6)}`;
+      if (!monthMap.has(mKey)) {
+        const dim = getDaysInMonth(y, m);
+        monthMap.set(mKey, {
+          monthKey: mKey,
+          year: y,
+          month: m,
+          sheetName: formatMonthSheetName(y, m),
+          monthLabel: formatMonthLabel(y, m),
+          monthTitle: formatMonthTitle(y, m),
+          daysInMonth: dim,
+          monthlyTarget: target * dim,
+          activeDays: 0,
+          daysReached: 0,
+          totalNetSales: 0,
+          totalStruk: 0
+        });
+      }
+      const mb = monthMap.get(mKey);
+      if (net > 0) {
+        mb.activeDays += 1;
+        mb.totalNetSales += net;
+        if (net >= target) mb.daysReached += 1;
+      }
+      mb.totalStruk += Number(d.totalStruk) || 0;
+    }
+  }
+
+  const months = Array.from(monthMap.values())
+    .sort((a, b) => a.monthKey.localeCompare(b.monthKey))
+    .map(mb => {
+      const spdActual = mb.activeDays > 0 ? Math.round(mb.totalNetSales / mb.activeDays) : 0;
+      const spdDiff = mb.activeDays > 0 ? (spdActual - target) : 0;
+      const spdPct = (mb.activeDays > 0 && target > 0) ? Math.round((spdActual / target) * 1000) / 10 : 0;
+      const monthlyDiff = mb.totalNetSales - mb.monthlyTarget;
+      const monthlyPct = mb.monthlyTarget > 0 ? Math.round((mb.totalNetSales / mb.monthlyTarget) * 1000) / 10 : 0;
+      const paceTarget = target * mb.activeDays;
+      const paceDiff = mb.totalNetSales - paceTarget;
+      const remainingDays = Math.max(0, mb.daysInMonth - mb.activeDays);
+      const remainingGap = Math.max(0, mb.monthlyTarget - mb.totalNetSales);
+      const requiredSpdRemaining = (remainingDays > 0 && remainingGap > 0) ? Math.ceil(remainingGap / remainingDays) : 0;
+      return {
+        ...mb,
+        dailyTarget: target,
+        spdActual,
+        spdDiff,
+        spdPct,
+        monthlyDiff,
+        monthlyPct,
+        paceTarget,
+        paceDiff,
+        remainingDays,
+        requiredSpdRemaining,
+        reachedPct: mb.activeDays > 0 ? Math.round((mb.daysReached / mb.activeDays) * 1000) / 10 : 0
+      };
+    });
+
+  const spdActual = activeDays > 0 ? Math.round(totalNetSales / activeDays) : 0;
+  const spdDiff = activeDays > 0 ? (spdActual - target) : 0;
+  const spdPct = (activeDays > 0 && target > 0) ? Math.round((spdActual / target) * 1000) / 10 : 0;
+  const paceTarget = target * activeDays;
+  const paceDiff = totalNetSales - paceTarget;
+  const pacePct = paceTarget > 0 ? Math.round((totalNetSales / paceTarget) * 1000) / 10 : 0;
+  const monthlyCalendarDays = months.reduce((acc, m) => acc + m.daysInMonth, 0);
+  const monthlyTargetTotal = months.reduce((acc, m) => acc + m.monthlyTarget, 0);
+  const monthlyDiff = totalNetSales - monthlyTargetTotal;
+  const monthlyPct = monthlyTargetTotal > 0 ? Math.round((totalNetSales / monthlyTargetTotal) * 1000) / 10 : 0;
+  const reachedPct = activeDays > 0 ? Math.round((daysReached / activeDays) * 1000) / 10 : 0;
+
+  return {
+    dailyTarget: target,
+    activeDays,
+    daysReached,
+    reachedPct,
+    totalNetSales,
+    spdActual,
+    spdDiff,
+    spdPct,
+    paceTarget,
+    paceDiff,
+    pacePct,
+    monthlyCount: months.length,
+    monthlyCalendarDays,
+    monthlyTargetTotal,
+    monthlyDiff,
+    monthlyPct,
+    bestDay,
+    worstDay,
+    months
+  };
+}
+
+function buildMonthlySalesModel(recapData, dailyTarget) {
+  const target = normalizeDailyTarget(dailyTarget != null ? dailyTarget : recapData?.dailyTarget);
+  const dailyRows = Array.isArray(recapData?.daily) ? recapData.daily : [];
+  const shiftRows = Array.isArray(recapData?.shifts) ? recapData.shifts : [];
+  const dayMap = new Map();
+  const monthKeysSet = new Set();
+
+  const makeBucket = () => ({ cash: 0, qris: 0, debit: 0, kredit: 0, total: 0, hasShift: false });
+  const addBucket = (b, cash, qris, debit, kredit) => {
+    b.cash += Number(cash) || 0;
+    b.qris += Number(qris) || 0;
+    b.debit += Number(debit) || 0;
+    b.kredit += Number(kredit) || 0;
+    b.total = b.cash + b.qris + b.debit + b.kredit;
+    b.hasShift = true;
+  };
+
+  const ensureDay = (dk, fallbackTanggal) => {
+    if (!dayMap.has(dk)) {
+      dayMap.set(dk, {
+        dateKey: dk,
+        tanggal: fallbackTanggal || '',
+        shift1: makeBucket(),
+        shift2: makeBucket(),
+        shiftCount: 0,
+        mergedExtraShifts: 0,
+        hasShiftRows: false,
+        penjBersihPOS: 0,
+        kreditAnggota: 0,
+        voucher: 0,
+        totalStruk: 0
+      });
+    }
+    monthKeysSet.add(`${dk.substring(0, 4)}-${dk.substring(4, 6)}`);
+    return dayMap.get(dk);
+  };
+
+  for (const d of dailyRows) {
+    const dk = toStandardDateKey(d.dateKey || d.tanggal);
+    if (dk.length !== 8) continue;
+    const entry = ensureDay(dk, d.tanggal);
+    entry.dailyRow = d;
+    entry.penjBersihPOS = Number(d.penjBersihPOS) || 0;
+    entry.kreditAnggota = Number(d.kreditAnggota) || 0;
+    entry.voucher = Number(d.voucher) || 0;
+    entry.totalStruk = Number(d.totalStruk) || 0;
+    entry.shiftCount = Number(d.shiftCount) || entry.shiftCount;
+  }
+
+  for (const s of shiftRows) {
+    const dk = toStandardDateKey(s.dateKey || s.tanggal);
+    if (dk.length !== 8) continue;
+    const entry = ensureDay(dk, s.tanggal);
+    entry.hasShiftRows = true;
+    const shiftNo = parseInt(s.shift, 10);
+    const bucket = (!Number.isNaN(shiftNo) && shiftNo >= 2) ? entry.shift2 : entry.shift1;
+    addBucket(bucket, s.tunai, s.emoneyQris, s.debitCard, s.creditCard);
+    if (!Number.isNaN(shiftNo) && shiftNo >= 3) entry.mergedExtraShifts += 1;
+    if (!entry.dailyRow) {
+      entry.penjBersihPOS += Number(s.penjualanBersihPOS) || 0;
+      entry.kreditAnggota += Number(s.kreditAnggota) || 0;
+      entry.voucher += Number(s.voucher) || 0;
+      entry.totalStruk += Number(s.totalStruk) || 0;
+    }
+  }
+
+  for (const entry of dayMap.values()) {
+    if (!entry.hasShiftRows && entry.dailyRow) {
+      const d = entry.dailyRow;
+      addBucket(entry.shift1, d.tunai, d.emoneyQris, d.debitCard, d.creditCard);
+    }
+    entry.totalSales = entry.shift1.total + entry.shift2.total;
+    if (entry.penjBersihPOS === 0 && entry.totalSales > 0 && !entry.dailyRow) {
+      entry.penjBersihPOS = entry.totalSales;
+    }
+  }
+
+  const models = [];
+  for (const monthKey of Array.from(monthKeysSet).sort()) {
+    const [yStr, mStr] = monthKey.split('-');
+    const year = parseInt(yStr, 10);
+    const month = parseInt(mStr, 10);
+    const daysInMonth = getDaysInMonth(year, month);
+    const monthlyTarget = target * daysInMonth;
+    const calWeeks = getCalendarWeeksInMonth(year, month);
+
+    const mTot = {
+      s1Cash: 0, s1Qris: 0, s1Debit: 0, s1Kredit: 0,
+      s2Cash: 0, s2Qris: 0, s2Debit: 0, s2Kredit: 0,
+      totalSales: 0, penjBersihPOS: 0, activeDays: 0, activeSalesDays: 0, activeNetDays: 0,
+      daysReached: 0, kreditAnggota: 0, voucher: 0, totalStruk: 0
+    };
+    const mergedShift3Dates = [];
+
+    const weeks = calWeeks.map(w => {
+      const wTot = {
+        s1Cash: 0, s1Qris: 0, s1Debit: 0, s1Kredit: 0,
+        s2Cash: 0, s2Qris: 0, s2Debit: 0, s2Kredit: 0,
+        totalSales: 0, penjBersihPOS: 0, targetActive: 0,
+        activeDays: 0, activeSalesDays: 0, activeNetDays: 0, daysReached: 0
+      };
+      const days = w.days.map(calDay => {
+        const found = dayMap.get(calDay.dateKey);
+        if (!found) {
+          return {
+            ...calDay, hasData: false, lpp: null, shift1: null, shift2: null,
+            totalSales: 0, penjBersihPOS: 0, target: 0, targetDiff: 0, targetPct: 0, targetStatus: 'NO_DATA', mergedExtraShifts: 0
+          };
+        }
+        const evalRes = evaluateDailyTarget(found.penjBersihPOS, target, true);
+        wTot.s1Cash += found.shift1.cash;
+        wTot.s1Qris += found.shift1.qris;
+        wTot.s1Debit += found.shift1.debit;
+        wTot.s1Kredit += found.shift1.kredit;
+        wTot.s2Cash += found.shift2.cash;
+        wTot.s2Qris += found.shift2.qris;
+        wTot.s2Debit += found.shift2.debit;
+        wTot.s2Kredit += found.shift2.kredit;
+        wTot.totalSales += found.totalSales;
+        wTot.penjBersihPOS += found.penjBersihPOS;
+        wTot.activeDays += 1;
+        if (found.totalSales > 0) wTot.activeSalesDays += 1;
+        if (found.penjBersihPOS > 0) {
+          wTot.activeNetDays += 1;
+          wTot.targetActive += target;
+          if (evalRes.reached) wTot.daysReached += 1;
+        }
+        mTot.kreditAnggota += found.kreditAnggota;
+        mTot.voucher += found.voucher;
+        mTot.totalStruk += found.totalStruk;
+        if (found.mergedExtraShifts > 0) mergedShift3Dates.push(calDay.displayDate);
+
+        return {
+          ...calDay, hasData: true, lpp: null,
+          shift1: { ...found.shift1 }, shift2: { ...found.shift2 },
+          totalSales: found.totalSales, penjBersihPOS: found.penjBersihPOS,
+          target: found.penjBersihPOS > 0 ? target : 0,
+          targetDiff: found.penjBersihPOS > 0 ? evalRes.diff : 0,
+          targetPct: found.penjBersihPOS > 0 ? evalRes.pct : 0,
+          targetStatus: found.penjBersihPOS > 0 ? evalRes.status : 'NO_DATA',
+          mergedExtraShifts: found.mergedExtraShifts
+        };
+      });
+
+      wTot.diffActive = wTot.penjBersihPOS - wTot.targetActive;
+      wTot.pctActive = wTot.targetActive > 0 ? Math.round((wTot.penjBersihPOS / wTot.targetActive) * 1000) / 10 : 0;
+      const divS = (v) => (wTot.activeSalesDays > 0 ? Math.round(v / wTot.activeSalesDays) : 0);
+      const avgNet = wTot.activeNetDays > 0 ? Math.round(wTot.penjBersihPOS / wTot.activeNetDays) : 0;
+      const averages = {
+        s1Cash: divS(wTot.s1Cash), s1Qris: divS(wTot.s1Qris), s1Debit: divS(wTot.s1Debit), s1Kredit: divS(wTot.s1Kredit),
+        s2Cash: divS(wTot.s2Cash), s2Qris: divS(wTot.s2Qris), s2Debit: divS(wTot.s2Debit), s2Kredit: divS(wTot.s2Kredit),
+        totalSales: divS(wTot.totalSales),
+        penjBersihPOS: avgNet,
+        target,
+        targetDiff: wTot.activeNetDays > 0 ? (avgNet - target) : 0,
+        targetPct: (wTot.activeNetDays > 0 && target > 0) ? Math.round((avgNet / target) * 1000) / 10 : 0
+      };
+
+      for (const k of ['s1Cash', 's1Qris', 's1Debit', 's1Kredit', 's2Cash', 's2Qris', 's2Debit', 's2Kredit', 'totalSales', 'penjBersihPOS', 'activeDays', 'activeSalesDays', 'activeNetDays', 'daysReached']) {
+        mTot[k] += wTot[k];
+      }
+      return { weekNo: w.weekNo, startDay: w.startDay, endDay: w.endDay, days, totals: wTot, averages };
+    });
+
+    const divM = (v) => (mTot.activeSalesDays > 0 ? Math.round(v / mTot.activeSalesDays) : 0);
+    const spdActual = mTot.activeNetDays > 0 ? Math.round(mTot.penjBersihPOS / mTot.activeNetDays) : 0;
+    const monthlyDiff = mTot.penjBersihPOS - monthlyTarget;
+    const monthlyPct = monthlyTarget > 0 ? Math.round((mTot.penjBersihPOS / monthlyTarget) * 1000) / 10 : 0;
+    const paceTarget = target * mTot.activeNetDays;
+    const paceDiff = mTot.penjBersihPOS - paceTarget;
+
+    models.push({
+      monthKey, year, month,
+      sheetName: formatMonthSheetName(year, month),
+      monthLabel: formatMonthLabel(year, month),
+      monthTitle: formatMonthTitle(year, month),
+      daysInMonth, dailyTarget: target, monthlyTarget, monthlyDiff, monthlyPct,
+      paceTarget, paceDiff,
+      reachedPct: mTot.activeNetDays > 0 ? Math.round((mTot.daysReached / mTot.activeNetDays) * 1000) / 10 : 0,
+      mergedShift3Dates,
+      weeks,
+      totals: mTot,
+      averages: {
+        s1Cash: divM(mTot.s1Cash), s1Qris: divM(mTot.s1Qris), s1Debit: divM(mTot.s1Debit), s1Kredit: divM(mTot.s1Kredit),
+        s2Cash: divM(mTot.s2Cash), s2Qris: divM(mTot.s2Qris), s2Debit: divM(mTot.s2Debit), s2Kredit: divM(mTot.s2Kredit),
+        totalSales: divM(mTot.totalSales),
+        penjBersihPOS: spdActual,
+        target,
+        targetDiff: mTot.activeNetDays > 0 ? (spdActual - target) : 0,
+        targetPct: (mTot.activeNetDays > 0 && target > 0) ? Math.round((spdActual / target) * 1000) / 10 : 0
+      }
+    });
+  }
+  return models;
+}
 
 /**
  * Calculates payment summary card metrics (amount, count, percentage share)
@@ -113,6 +552,24 @@ function formatRupiah(number) {
   return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 })
     .format(number || 0)
     .replace('IDR', 'Rp');
+}
+
+function formatSignedRupiah(number) {
+  const n = Math.round(Number(number) || 0);
+  if (n > 0) return `+${formatRupiah(n)}`;
+  if (n < 0) return `-${formatRupiah(Math.abs(n))}`;
+  return formatRupiah(0);
+}
+
+function formatNumberId(number) {
+  return Math.round(Number(number) || 0).toLocaleString('id-ID');
+}
+
+function formatSignedNumberId(number) {
+  const n = Math.round(Number(number) || 0);
+  if (n > 0) return `+${n.toLocaleString('id-ID')}`;
+  if (n < 0) return `-${Math.abs(n).toLocaleString('id-ID')}`;
+  return '0';
 }
 
 /**
@@ -414,17 +871,16 @@ function aggregateRecapForChart(recapData, granularity = 'weekly') {
   const buckets = {};
   for (const d of sortedDaily) {
     const key = toStandardDateKey(d.dateKey || d.tanggal);
-    const y = key.length === 8 ? key.substring(0, 4) : '2026';
-    const m = key.length === 8 ? key.substring(4, 6) : '01';
-    const day = key.length === 8 ? key.substring(6, 8) : '01';
+    const weekInfo = getCalendarWeekInMonth(key);
+    const y = String(weekInfo.year);
+    const m = String(weekInfo.month).padStart(2, '0');
     const monthName = MONTH_SHORT_ID[m] || m;
-    const weekNum = Math.min(Math.ceil((parseInt(day, 10) || 1) / 7), 5);
 
     let sortKey, label, shortLabel;
     if (gran === 'weekly') {
-      sortKey = `${y}-${m}-W${weekNum}`;
-      label = `Minggu ${weekNum} (${monthName} ${y})`;
-      shortLabel = `M${weekNum} ${monthName}`;
+      sortKey = weekInfo.sortKey;
+      label = weekInfo.label;
+      shortLabel = weekInfo.shortLabel;
     } else if (gran === 'monthly') {
       sortKey = `${y}-${m}`;
       label = `${monthName} ${y}`;
@@ -784,11 +1240,13 @@ function validateRecapDateRange(startDate, endDate, availableDates = []) {
 }
 
 /**
- * Builds structured summary metadata across all 4 Excel workbook sheets for the preview popup & tests
+ * Builds structured summary metadata across all Monthly OMI + 3 supporting workbook sheets for the preview popup & tests
  * @param {object} recapData
+ * @param {number} [dailyTarget]
  * @returns {object}
  */
-function buildExcelPreviewSummary(recapData) {
+function buildExcelPreviewSummary(recapData, dailyTarget) {
+  const target = normalizeDailyTarget(dailyTarget != null ? dailyTarget : recapData?.dailyTarget);
   const daily = Array.isArray(recapData?.daily) ? recapData.daily : [];
   const shifts = Array.isArray(recapData?.shifts) ? recapData.shifts : [];
   const weekly = Array.isArray(recapData?.periodic?.weekly) ? recapData.periodic.weekly : aggregateRecapForChart(recapData, 'weekly');
@@ -797,6 +1255,10 @@ function buildExcelPreviewSummary(recapData) {
   const memberCredit = Array.isArray(recapData?.audit?.memberCredit) ? recapData.audit.memberCredit : [];
   const edcCards = Array.isArray(recapData?.audit?.edcCards) ? recapData.audit.edcCards : [];
   const vouchers = Array.isArray(recapData?.audit?.vouchers) ? recapData.audit.vouchers : [];
+
+  const monthlyModels = buildMonthlySalesModel(recapData, target);
+  const monthlySheetNames = monthlyModels.map(m => m.sheetName);
+  const targetPerformance = computePeriodTargetPerformance(daily, target);
 
   let totalStruk = 0;
   let penjBersihPOS = 0;
@@ -822,11 +1284,17 @@ function buildExcelPreviewSummary(recapData) {
   const normStart = toStandardDateKey(recapData?.startDate);
   const normEnd = toStandardDateKey(recapData?.endDate);
   let periodText = 'Semua Riwayat';
-  let suggestedFilename = 'Rekap_POS_Semua_Riwayat.xlsx';
+  let suggestedFilename = 'Laporan_Sales_OMI_Semua_Riwayat.xlsx';
 
   if (normStart && normEnd) {
     periodText = `${formatStdDateDisplay(normStart)} s/d ${formatStdDateDisplay(normEnd)}`;
-    suggestedFilename = `Rekap_POS_${normStart}_sd_${normEnd}.xlsx`;
+    if (monthlySheetNames.length === 1 && normStart.substring(0, 6) === normEnd.substring(0, 6)) {
+      suggestedFilename = `Laporan_Sales_OMI_${monthlySheetNames[0]}.xlsx`;
+    } else {
+      suggestedFilename = normStart === normEnd
+        ? `Laporan_Sales_OMI_${normStart}.xlsx`
+        : `Laporan_Sales_OMI_${normStart}_sd_${normEnd}.xlsx`;
+    }
   } else if (daily.length > 0) {
     const first = toStandardDateKey(daily[0].dateKey || daily[0].tanggal);
     const last = toStandardDateKey(daily[daily.length - 1].dateKey || daily[daily.length - 1].tanggal);
@@ -834,13 +1302,24 @@ function buildExcelPreviewSummary(recapData) {
       periodText = first === last
         ? formatStdDateDisplay(first)
         : `${formatStdDateDisplay(first)} s/d ${formatStdDateDisplay(last)}`;
-      suggestedFilename = first === last ? `Rekap_POS_${first}.xlsx` : `Rekap_POS_${first}_sd_${last}.xlsx`;
+      if (monthlySheetNames.length === 1) {
+        suggestedFilename = `Laporan_Sales_OMI_${monthlySheetNames[0]}.xlsx`;
+      } else {
+        suggestedFilename = first === last
+          ? `Laporan_Sales_OMI_${first}.xlsx`
+          : `Laporan_Sales_OMI_${first}_sd_${last}.xlsx`;
+      }
     }
   }
 
   return {
     periodText,
     suggestedFilename,
+    dailyTarget: target,
+    targetPerformance,
+    monthlyModels,
+    monthlySheetNames,
+    sheetCount: Math.max(1, monthlySheetNames.length) + 3,
     dailyCount: daily.length,
     shiftCount: shifts.length,
     totalStruk,
@@ -865,6 +1344,7 @@ function buildExcelPreviewSummary(recapData) {
 // ============================================================================
 
 let currentTheme = 'light';
+let currentDailyTarget = DEFAULT_DAILY_TARGET;
 let currentShifts = [];
 let currentAvailableDates = [];
 let currentActiveShift = 0; // numeric shift index (0..N-1) or GRAND_TOTAL_TAB
@@ -872,10 +1352,11 @@ let currentReceiptFilter = 'semua';
 let currentSearchQuery = '';
 let currentRightTab = 'receipts'; // 'receipts' | 'audit'
 let currentRecapData = null;
+let currentRecapSubTab = 'daily'; // 'daily' | 'monthly'
 let currentChartGranularity = 'weekly'; // 'daily' | 'weekly' | 'monthly' | 'yearly'
 let userSelectedChartGranularity = false;
 let currentChartSeries = 'total'; // 'total' | 'channels'
-let currentPreviewSheet = 'daily'; // 'daily' | 'shifts' | 'periodic' | 'audit' | 'titan_sku' | 'titan_daily' | 'titan_periodic'
+let currentPreviewSheet = 'shifts'; // 'month:YYYY-MM' | 'shifts' | 'periodic' | 'audit' | 'titan_sku' | 'titan_daily' | 'titan_periodic'
 let currentExcelPreviewMode = 'recap'; // 'recap' | 'titan'
 let previewShowAllRows = false;
 
@@ -1025,6 +1506,47 @@ function closeAllModals() {
   document.getElementById('auditDetailModal')?.classList.add('hidden');
   document.getElementById('securityBlockedModal')?.classList.add('hidden');
   document.getElementById('excelPreviewModal')?.classList.add('hidden');
+  document.getElementById('targetConfigModal')?.classList.add('hidden');
+}
+
+function switchRecapSubTab(tabName) {
+  currentRecapSubTab = tabName === 'monthly' ? 'monthly' : 'daily';
+  const tDaily = document.getElementById('rpTabDaily');
+  const tMonthly = document.getElementById('rpTabMonthly');
+  const pDaily = document.getElementById('recapDailyTablePanel');
+  const pMonthly = document.getElementById('recapMonthlyTablePanel');
+  if (currentRecapSubTab === 'monthly') {
+    tDaily?.classList.remove('active');
+    tMonthly?.classList.add('active');
+    pDaily?.classList.add('hidden');
+    pMonthly?.classList.remove('hidden');
+  } else {
+    tMonthly?.classList.remove('active');
+    tDaily?.classList.add('active');
+    pMonthly?.classList.add('hidden');
+    pDaily?.classList.remove('hidden');
+  }
+}
+
+function updateTargetModalPreviews(val) {
+  const n = Number(val);
+  const valid = Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  const setT = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  setT('targetPreview28', formatRupiah(valid * 28));
+  setT('targetPreview30', formatRupiah(valid * 30));
+  setT('targetPreview31', formatRupiah(valid * 31));
+}
+
+function openTargetConfigModal() {
+  const modal = document.getElementById('targetConfigModal');
+  const input = document.getElementById('inputDailyTarget');
+  const errEl = document.getElementById('targetConfigError');
+  if (!modal || !input) return;
+  input.value = currentDailyTarget;
+  updateTargetModalPreviews(currentDailyTarget);
+  errEl?.classList.add('hidden');
+  modal.classList.remove('hidden');
+  setTimeout(() => { input.focus(); input.select(); }, 30);
 }
 
 // Initialize UI when DOM is ready in Electron
@@ -1147,6 +1669,73 @@ async function initApp() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeAllModals();
   });
+
+  // Daily Target Config Modal Controls
+  const targetModal = document.getElementById('targetConfigModal');
+  const closeTargetModal = () => targetModal?.classList.add('hidden');
+  document.getElementById('btnEditDailyTarget')?.addEventListener('click', openTargetConfigModal);
+  document.getElementById('btnEditRecapTarget')?.addEventListener('click', openTargetConfigModal);
+  document.getElementById('btnCloseTargetModal')?.addEventListener('click', closeTargetModal);
+  document.getElementById('btnCancelTargetModal')?.addEventListener('click', closeTargetModal);
+  targetModal?.addEventListener('click', (e) => {
+    if (e.target === targetModal) closeTargetModal();
+  });
+  document.getElementById('inputDailyTarget')?.addEventListener('input', (e) => {
+    document.getElementById('targetConfigError')?.classList.add('hidden');
+    updateTargetModalPreviews(e.target.value);
+  });
+  document.getElementById('btnResetDefaultTarget')?.addEventListener('click', () => {
+    const inp = document.getElementById('inputDailyTarget');
+    if (inp) {
+      inp.value = DEFAULT_DAILY_TARGET;
+      updateTargetModalPreviews(DEFAULT_DAILY_TARGET);
+    }
+    document.getElementById('targetConfigError')?.classList.add('hidden');
+  });
+  document.getElementById('btnSaveTargetModal')?.addEventListener('click', async () => {
+    const inp = document.getElementById('inputDailyTarget');
+    const errEl = document.getElementById('targetConfigError');
+    const parsed = Number(inp?.value);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      if (errEl) {
+        errEl.textContent = 'Masukkan nominal target harian yang valid (lebih dari Rp 0).';
+        errEl.classList.remove('hidden');
+      }
+      return;
+    }
+    const normalized = Math.round(parsed);
+    if (window.posAPI?.saveTarget) {
+      const res = await window.posAPI.saveTarget(normalized);
+      if (res && res.success) {
+        currentDailyTarget = res.dailyTarget || normalized;
+      } else if (res && res.error) {
+        if (errEl) {
+          errEl.textContent = res.error;
+          errEl.classList.remove('hidden');
+        }
+        return;
+      }
+    } else {
+      currentDailyTarget = normalized;
+    }
+    closeTargetModal();
+    renderDailyTargetStrip();
+    if (currentRecapData) {
+      currentRecapData.dailyTarget = currentDailyTarget;
+      currentRecapData.targetPerformance = computePeriodTargetPerformance(currentRecapData.daily || [], currentDailyTarget);
+      if (viewRecap && !viewRecap.classList.contains('hidden')) {
+        loadRecap();
+      } else {
+        renderPeriodTargetPanel(currentRecapData);
+        renderPeriodSalesChart();
+        renderPeriodTable(currentRecapData);
+      }
+    }
+  });
+
+  // Recap Sub-Tabs (Rincian Harian vs Performa SPD Bulanan)
+  document.getElementById('rpTabDaily')?.addEventListener('click', () => switchRecapSubTab('daily'));
+  document.getElementById('rpTabMonthly')?.addEventListener('click', () => switchRecapSubTab('monthly'));
 
   // Copy Receipt Text Button
   document.getElementById('btnCopyReceipt')?.addEventListener('click', () => {
@@ -1548,10 +2137,13 @@ async function initApp() {
   // Initial State Load
   const init = await window.posAPI.getInitialState();
   if (init) {
+    currentDailyTarget = normalizeDailyTarget(init.dailyTarget);
     applyTheme(init.theme || 'light', false);
     updateFolderUI(init);
     if (init.availableDates && init.availableDates.length > 0) {
       loadDate(init.availableDates[0]);
+    } else {
+      renderDailyTargetStrip();
     }
   }
 }
@@ -1766,6 +2358,9 @@ function renderShiftView() {
     : `${voucherCnt} struk voucher`
   );
 
+  // 2.5 Reach Target Harian Strip (Always reflects Full Day Net Sales vs Daily Target)
+  renderDailyTargetStrip();
+
   // 3. Left Panel: Slip Penjualan & Cash Drawer Ledger
   const slipMeta = isGrandTotal
     ? `${activeData.namaKasir || 'Grand Total'} · ${activeData.totalStruk || 0} struk`
@@ -1828,6 +2423,67 @@ function renderShiftView() {
   // 4. Right Panel: Receipt Table & On-Screen Shift Audit Tab
   renderReceiptTable();
   renderShiftAuditPanel();
+}
+
+function renderDailyTargetStrip() {
+  const dot = document.getElementById('dailyTargetDot');
+  const bar = document.getElementById('dailyTargetBar');
+  const pctEl = document.getElementById('dailyTargetPct');
+  const ratioEl = document.getElementById('dailyTargetRatioText');
+  const shiftNoteEl = document.getElementById('dailyTargetShiftNote');
+  const badgeEl = document.getElementById('dailyTargetDeltaBadge');
+  if (!ratioEl || !badgeEl) return;
+
+  const target = normalizeDailyTarget(currentDailyTarget);
+  const hasDayData = Array.isArray(currentShifts) && currentShifts.length > 0;
+  const dayCombined = hasDayData ? combineShifts(currentShifts) : { penjualanBersihPOS: 0, shiftCount: 0 };
+  const evalRes = evaluateDailyTarget(dayCombined.penjualanBersihPOS, target, hasDayData);
+
+  ratioEl.textContent = `${formatRupiah(evalRes.actual)} / ${formatRupiah(target)}`;
+
+  if (!hasDayData) {
+    if (pctEl) pctEl.textContent = '0.0%';
+    if (bar) { bar.style.width = '0%'; bar.style.background = 'var(--text-faint)'; }
+    if (dot) dot.style.background = 'var(--text-faint)';
+    badgeEl.className = 'pill-neutral px-2.5 py-0.5 rounded-md font-mono font-semibold tnum whitespace-nowrap';
+    badgeEl.textContent = 'Belum ada data';
+    if (shiftNoteEl) shiftNoteEl.textContent = '';
+    return;
+  }
+
+  const clampedPct = Math.max(0, Math.min(100, evalRes.pct));
+  if (pctEl) pctEl.textContent = `${evalRes.pct.toFixed(1)}%`;
+
+  const colorVar = evalRes.reached
+    ? 'var(--success)'
+    : (evalRes.pct >= 75 ? 'var(--warning)' : 'var(--danger)');
+  if (bar) {
+    bar.style.width = `${clampedPct}%`;
+    bar.style.background = colorVar;
+  }
+  if (dot) dot.style.background = colorVar;
+
+  if (evalRes.diff > 0) {
+    badgeEl.className = 'pill-success px-2.5 py-0.5 rounded-md font-mono font-semibold tnum whitespace-nowrap';
+    badgeEl.textContent = `TERCAPAI · +${formatRupiah(evalRes.diff)}`;
+  } else if (evalRes.diff === 0) {
+    badgeEl.className = 'pill-success px-2.5 py-0.5 rounded-md font-mono font-semibold tnum whitespace-nowrap';
+    badgeEl.textContent = 'PAS TARGET · Rp 0';
+  } else {
+    badgeEl.className = 'pill-danger px-2.5 py-0.5 rounded-md font-mono font-semibold tnum whitespace-nowrap';
+    badgeEl.textContent = `KURANG · -${formatRupiah(Math.abs(evalRes.diff))}`;
+  }
+
+  if (shiftNoteEl) {
+    if (currentActiveShift === GRAND_TOTAL_TAB) {
+      shiftNoteEl.textContent = `Gabungan ${currentShifts.length} shift hari ini`;
+    } else {
+      const sObj = currentShifts[currentActiveShift];
+      const sNet = sObj ? (sObj.penjualanBersihPOS || 0) : 0;
+      const sPct = target > 0 ? Math.round((sNet / target) * 1000) / 10 : 0;
+      shiftNoteEl.textContent = `Kontribusi Shift ${sObj?.shift || (currentActiveShift + 1)}: ${formatRupiah(sNet)} (${sPct.toFixed(1)}%)`;
+    }
+  }
 }
 
 function renderOperationalPills(activeData) {
@@ -2484,6 +3140,12 @@ async function loadRecap() {
   if (!Array.isArray(res.daily)) return;
 
   currentRecapData = res;
+  if (res.dailyTarget != null) {
+    currentDailyTarget = normalizeDailyTarget(res.dailyTarget);
+  }
+  if (!currentRecapData.targetPerformance) {
+    currentRecapData.targetPerformance = computePeriodTargetPerformance(res.daily, currentDailyTarget);
+  }
 
   // Smart default granularity for large store histories (> 90 days -> Bulanan unless manually chosen)
   if (!userSelectedChartGranularity) {
@@ -2513,13 +3175,101 @@ async function loadRecap() {
     renderRecapWarningBanner({ severity: 'none' });
   }
 
-  renderPeriodKpis(res);
+  renderPeriodTargetPanel(currentRecapData);
+  renderPeriodKpis(currentRecapData);
   renderPeriodSalesChart();
-  renderPeriodTable(res);
+  renderPeriodTable(currentRecapData);
+}
+
+function renderPeriodTargetPanel(res) {
+  const perf = res?.targetPerformance || computePeriodTargetPerformance(res?.daily || [], currentDailyTarget);
+  const target = normalizeDailyTarget(perf.dailyTarget || currentDailyTarget);
+
+  const setText = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+
+  setText('rpTargetBadgeDaily', `Target Harian: ${formatRupiah(target)}`);
+
+  // 1. SPD Aktual vs Target Harian
+  setText('rpTargetSpdActual', `${formatRupiah(perf.spdActual)} / hari`);
+  setText('rpTargetSpdPct', `${perf.spdPct.toFixed(1)}%`);
+  const spdDeltaEl = document.getElementById('rpTargetSpdDelta');
+  if (spdDeltaEl) {
+    if (perf.activeDays === 0) {
+      spdDeltaEl.className = 'pill-neutral px-1.5 py-0.5 rounded text-[10.5px] font-mono font-semibold tnum truncate';
+      spdDeltaEl.textContent = 'Belum ada data';
+    } else if (perf.spdDiff >= 0) {
+      spdDeltaEl.className = 'pill-success px-1.5 py-0.5 rounded text-[10.5px] font-mono font-semibold tnum truncate';
+      spdDeltaEl.textContent = `Plus +${formatRupiah(perf.spdDiff)} / hari`;
+    } else {
+      spdDeltaEl.className = 'pill-danger px-1.5 py-0.5 rounded text-[10.5px] font-mono font-semibold tnum truncate';
+      spdDeltaEl.textContent = `Kurang -${formatRupiah(Math.abs(perf.spdDiff))} / hari`;
+    }
+  }
+
+  // 2. Target Bulanan (Target Harian x Total Hari Bulan)
+  const mLabel = perf.monthlyCount === 1 && perf.months[0]
+    ? `Target ${perf.months[0].monthLabel} (${perf.months[0].daysInMonth} hr)`
+    : (perf.monthlyCount > 1 ? `Target ${perf.monthlyCount} Bulan (${perf.monthlyCalendarDays} hr)` : 'Target Bulanan');
+  setText('rpTargetMonthlyLabel', mLabel);
+  setText('rpTargetMonthlyVal', formatRupiah(perf.monthlyTargetTotal));
+  setText('rpTargetMonthlyPct', `${perf.monthlyPct.toFixed(1)}%`);
+
+  const mBar = document.getElementById('rpTargetMonthlyBar');
+  if (mBar) {
+    const clamped = Math.max(0, Math.min(100, perf.monthlyPct));
+    mBar.style.width = `${clamped}%`;
+    mBar.style.background = perf.monthlyDiff >= 0 ? 'var(--success)' : (perf.monthlyPct >= 75 ? 'var(--warning)' : 'var(--primary)');
+  }
+  const mSub = document.getElementById('rpTargetMonthlySub');
+  if (mSub) {
+    if (perf.monthlyCount === 0) {
+      mSub.textContent = 'Belum ada data bulan';
+      mSub.style.color = 'var(--text-muted)';
+    } else if (perf.monthlyDiff >= 0) {
+      mSub.textContent = `Plus +${formatRupiah(perf.monthlyDiff)} di atas target`;
+      mSub.style.color = 'var(--success-text)';
+    } else {
+      mSub.textContent = `Kurang -${formatRupiah(Math.abs(perf.monthlyDiff))} dari target`;
+      mSub.style.color = 'var(--danger-text)';
+    }
+  }
+
+  // 3. Pace Hari Aktif (Ideal untuk Rekap Mingguan & Tengah Bulan)
+  setText('rpTargetPaceLabel', `Pace (${perf.activeDays} Hari Aktif)`);
+  setText('rpTargetPacePct', `${perf.pacePct.toFixed(1)}%`);
+  const paceEl = document.getElementById('rpTargetPaceDelta');
+  if (paceEl) {
+    paceEl.textContent = perf.activeDays > 0 ? formatSignedRupiah(perf.paceDiff) : 'Rp 0';
+    paceEl.style.color = perf.activeDays === 0
+      ? 'var(--text-muted)'
+      : (perf.paceDiff >= 0 ? 'var(--success-text)' : 'var(--danger-text)');
+  }
+  setText('rpTargetPaceSub', `Target pace: ${formatRupiah(perf.paceTarget)}`);
+
+  // 4. Rasio Hari Tembus Target
+  setText('rpTargetHitDays', `${perf.daysReached} / ${perf.activeDays} Hari`);
+  setText('rpTargetHitPct', `${perf.reachedPct.toFixed(1)}%`);
+  const hitSub = document.getElementById('rpTargetHitSub');
+  if (hitSub) {
+    if (perf.monthlyCount === 1 && perf.months[0] && perf.months[0].requiredSpdRemaining > 0) {
+      const m0 = perf.months[0];
+      hitSub.textContent = `Butuh ${formatRupiahCompact(m0.requiredSpdRemaining)}/hr (sisa ${m0.remainingDays} hr)`;
+      hitSub.title = `Agar tembus target bulanan ${m0.monthLabel} (${formatRupiah(m0.monthlyTarget)}), butuh rata-rata ${formatRupiah(m0.requiredSpdRemaining)}/hari pada ${m0.remainingDays} hari tersisa.`;
+    } else if (perf.bestDay) {
+      hitSub.textContent = `Tertinggi: ${formatRupiahCompact(perf.bestDay.penjBersihPOS)} (${perf.bestDay.tanggal})`;
+      hitSub.title = '';
+    } else {
+      hitSub.textContent = 'Belum ada hari aktif';
+      hitSub.title = '';
+    }
+  }
 }
 
 // ============================================================================
-// MODAL 4: EXCEL 4-SHEET REPORT PREVIEW POPUP CONTROLLER
+// MODAL 4: EXCEL MONTHLY OMI + 3 SUPPORTING SHEETS PREVIEW POPUP CONTROLLER
 // ============================================================================
 
 const PREVIEW_ROW_CAP = 200;
@@ -2529,37 +3279,60 @@ function openExcelPreviewModal(recapData) {
   if (!modal || !recapData) return;
 
   currentExcelPreviewMode = 'recap';
-  currentPreviewSheet = 'daily';
   previewShowAllRows = false;
 
   document.getElementById('excelPreviewTabsRecap')?.classList.remove('hidden');
   document.getElementById('excelPreviewTabsTitan')?.classList.add('hidden');
 
-  const summary = buildExcelPreviewSummary(recapData);
+  const summary = buildExcelPreviewSummary(recapData, currentDailyTarget);
+  const firstMonthKey = summary.monthlyModels.length > 0 ? summary.monthlyModels[0].monthKey : null;
+  currentPreviewSheet = firstMonthKey ? `month:${firstMonthKey}` : 'shifts';
 
   const fnPill = document.getElementById('excelPreviewFilenamePill');
   if (fnPill) fnPill.textContent = summary.suggestedFilename;
 
   const sub = document.getElementById('excelPreviewSubtitle');
   if (sub) {
-    sub.textContent = `Periode: ${summary.periodText} · ${summary.dailyCount} hari · ${summary.shiftCount} shift · ${summary.totalStruk.toLocaleString('id-ID')} struk`;
+    const mNames = summary.monthlySheetNames.length > 0 ? summary.monthlySheetNames.join(', ') : '-';
+    sub.textContent = `Periode: ${summary.periodText} · ${summary.sheetCount} sheet (${mNames} + 3 pendukung) · Target ${formatRupiah(summary.dailyTarget)}/hr`;
   }
 
   const setTxt = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
-  setTxt('xlsTabBadgeDaily', `(${summary.dailyCount})`);
   setTxt('xlsTabBadgeShifts', `(${summary.shiftCount})`);
   setTxt('xlsTabBadgeAudit', `(${summary.totalAuditCount})`);
+
+  // Dynamically populate 1 tab per month inside #excelPreviewMonthTabs
+  const monthTabsContainer = document.getElementById('excelPreviewMonthTabs');
+  if (monthTabsContainer) {
+    monthTabsContainer.innerHTML = '';
+    summary.monthlyModels.forEach((m, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `xls-sheet-tab px-3 py-1.5 text-xs font-semibold${idx === 0 ? ' active' : ''}`;
+      btn.dataset.sheet = `month:${m.monthKey}`;
+      btn.innerHTML = `${escapeHtml(m.sheetName)} <span class="ml-1 font-mono text-[10.5px] opacity-75">(${m.totals.activeDays}/${m.daysInMonth})</span>`;
+      btn.addEventListener('click', () => {
+        currentPreviewSheet = btn.dataset.sheet;
+        previewShowAllRows = false;
+        document.querySelectorAll('#excelPreviewTabsRecap .xls-sheet-tab').forEach(t => {
+          t.classList.toggle('active', t === btn);
+        });
+        renderExcelPreviewSheet();
+      });
+      monthTabsContainer.appendChild(btn);
+    });
+  }
 
   const statusEl = document.getElementById('excelPreviewStatus');
   if (statusEl) {
     statusEl.className = 'text-xs ui-text-muted font-medium';
     statusEl.textContent = summary.shortCardCount > 0
-      ? `4 Sheet siap diekspor · Perhatian: ${summary.shortCardCount} transaksi kartu EDC pendek ditandai kuning pada Sheet 4.`
-      : '4 Sheet siap diekspor dengan format warna, header beku, dan baris GRAND TOTAL.';
+      ? `${summary.sheetCount} Sheet siap diekspor · Perhatian: ${summary.shortCardCount} transaksi kartu EDC pendek ditandai kuning pada sheet Audit.`
+      : `${summary.sheetCount} Sheet siap diekspor (Format Bulanan OMI, kolom LPP kosong siap isi, rumus aktif bebas error, & performa SPD).`;
   }
 
   document.querySelectorAll('#excelPreviewTabsRecap .xls-sheet-tab').forEach(t => {
-    t.classList.toggle('active', t.dataset.sheet === 'daily');
+    t.classList.toggle('active', t.dataset.sheet === currentPreviewSheet);
   });
 
   renderExcelPreviewSheet();
@@ -2574,120 +3347,208 @@ function renderExcelPreviewSheet() {
   const container = document.getElementById('excelPreviewBody');
   if (!container || !currentRecapData) return;
 
-  const summary = buildExcelPreviewSummary(currentRecapData);
+  const summary = buildExcelPreviewSummary(currentRecapData, currentDailyTarget);
+  const dailyTarget = summary.dailyTarget;
   const nowStr = new Date().toLocaleString('id-ID');
 
   const wrapSheetPaper = (sheetTitle, tableHtml, noteHtml = '') => `
     <div class="xls-sheet-paper">
-      <div class="xls-banner font-bold text-sm tracking-tight">OMI POS — SISTEM REKONSILIASI KAS POS</div>
+      <div class="xls-banner font-bold text-sm tracking-tight">TITAN EKSEKUTIF MART (OMI POS) — LAPORAN SALES &amp; REKONSILIASI</div>
       <div class="xls-banner-sub">${escapeHtml(sheetTitle)}</div>
-      <div class="xls-banner-meta font-mono">Periode: ${escapeHtml(summary.periodText)} &nbsp;|&nbsp; Preview: ${escapeHtml(nowStr)} &nbsp;|&nbsp; 100% Offline Read-Only</div>
+      <div class="xls-banner-meta font-mono">Periode: ${escapeHtml(summary.periodText)} &nbsp;|&nbsp; Target Harian: ${formatRupiah(dailyTarget)} &nbsp;|&nbsp; Preview: ${escapeHtml(nowStr)}</div>
       <div class="overflow-x-auto">${tableHtml}</div>
       ${noteHtml}
     </div>
   `;
 
-  if (currentPreviewSheet === 'daily') {
-    const allRows = [...(currentRecapData.daily || [])].sort((a, b) =>
-      toStandardDateKey(a.dateKey || a.tanggal).localeCompare(toStandardDateKey(b.dateKey || b.tanggal))
-    );
-    const visible = previewShowAllRows ? allRows : allRows.slice(0, PREVIEW_ROW_CAP);
-    const truncated = allRows.length > visible.length;
-
-    let sumShift = 0, sumStruk = 0, sumBersih = 0, sumPulsa = 0, sumDiskon = 0;
-    let sumTunai = 0, sumEmoney = 0, sumDC = 0, sumCC = 0, sumKredit = 0, sumVoucher = 0, sumBayar = 0, sumVar = 0;
-    for (const d of allRows) {
-      sumShift += d.shiftCount || 0;
-      sumStruk += d.totalStruk || 0;
-      sumBersih += d.penjBersihPOS || 0;
-      sumPulsa += d.penjPulsa || 0;
-      sumDiskon += d.totalDiskon || 0;
-      sumTunai += d.tunai || 0;
-      sumEmoney += d.emoneyQris || 0;
-      sumDC += d.debitCard || 0;
-      sumCC += d.creditCard || 0;
-      sumKredit += d.kreditAnggota || 0;
-      sumVoucher += d.voucher || 0;
-      sumBayar += d.totalPembayaran || 0;
-      sumVar += d.totalVariance || 0;
+  if (String(currentPreviewSheet || '').startsWith('month:')) {
+    const mKey = String(currentPreviewSheet).slice('month:'.length);
+    const model = summary.monthlyModels.find(m => m.monthKey === mKey) || summary.monthlyModels[0];
+    if (!model) {
+      container.innerHTML = wrapSheetPaper('LAPORAN SALES BULANAN', '<div class="p-8 text-center ui-text-muted">Belum ada data bulan untuk dipratinjau.</div>');
+      return;
     }
 
-    const bodyRows = visible.map(d => {
-      const st = d.auditStatus || 'VERIFIED';
-      const stCls = st === 'VERIFIED' ? 'pill-success' : (st === 'DISCREPANCY' ? 'pill-danger' : 'pill-primary');
-      const v = d.totalVariance || 0;
-      const vTxt = v > 0 ? `+${formatRupiah(v)}` : formatRupiah(v);
-      const vStyle = v === 0 ? 'color:var(--success-text);' : (v > 0 ? 'color:var(--primary-text);font-weight:700;' : 'color:var(--danger-text);font-weight:700;');
-      return `
-        <tr class="font-mono">
-          <td class="text-center font-semibold ui-text">${escapeHtml(d.tanggal)}</td>
-          <td class="text-center">${d.shiftCount || 2}</td>
-          <td class="text-center">${d.totalStruk || 0}</td>
-          <td class="text-right font-semibold ui-text">${formatRupiah(d.penjBersihPOS)}</td>
-          <td class="text-right ui-text-muted">${formatRupiah(d.penjPulsa)}</td>
-          <td class="text-right" style="color:${d.totalDiskon > 0 ? 'var(--danger-text)' : 'var(--text-faint)'};">${formatRupiah(d.totalDiskon)}</td>
-          <td class="text-right" style="color:var(--success-text);">${formatRupiah(d.tunai)}</td>
-          <td class="text-right" style="color:var(--teal-text);">${formatRupiah(d.emoneyQris)}</td>
-          <td class="text-right">${formatRupiah(d.debitCard)}</td>
-          <td class="text-right">${formatRupiah(d.creditCard)}</td>
-          <td class="text-right" style="color:${d.kreditAnggota > 0 ? 'var(--warning-text)' : 'var(--text-faint)'};">${formatRupiah(d.kreditAnggota)}</td>
-          <td class="text-right font-semibold" style="color:${d.voucher > 0 ? 'var(--voucher-text)' : 'var(--text-faint)'};">${formatRupiah(d.voucher)}</td>
-          <td class="text-right font-bold ui-text">${formatRupiah(d.totalPembayaran)}</td>
-          <td class="text-right" style="${vStyle}">${vTxt}</td>
-          <td class="text-center"><span class="${stCls} px-1.5 py-0.5 rounded text-[10px] font-semibold">${escapeHtml(st)}</span></td>
-        </tr>
-      `;
-    }).join('');
+    const bodyRows = [];
+    for (const w of model.weeks) {
+      for (const day of w.days) {
+        const rowCls = day.isSunday ? 'xls-omi-sun' : (day.isSaturday ? 'xls-omi-sat' : '');
+        const hasS1 = Boolean(day.hasData && day.shift1 && day.shift1.hasShift);
+        const hasS2 = Boolean(day.hasData && day.shift2 && day.shift2.hasShift);
+        const hasNet = Boolean(day.hasData && day.penjBersihPOS > 0);
+        const diffCellStyle = hasNet
+          ? (day.targetDiff >= 0 ? 'background:var(--success-soft);color:var(--success-text);font-weight:700;' : 'background:var(--danger-soft);color:var(--danger-text);font-weight:700;')
+          : 'color:var(--text-faint);';
 
-    const capRow = truncated
-      ? `<tr><td colspan="15" class="text-center py-2.5 ui-subtle"><span class="ui-text-muted">Menampilkan ${visible.length} dari ${allRows.length} hari (file Excel akan mengekspor 100% seluruh ${allRows.length} hari).</span> <button type="button" id="btnPreviewShowAll" class="ui-btn-secondary ml-2 px-2 py-0.5 rounded text-[11px] font-semibold">Tampilkan Semua</button></td></tr>`
+        bodyRows.push(`
+          <tr class="font-mono ${rowCls}">
+            <td class="text-center font-semibold">${escapeHtml(day.displayDate)}</td>
+            <td class="text-center ${day.isSaturday || day.isSunday ? 'font-bold' : ''}">${escapeHtml(day.dayName)}</td>
+            <td class="text-right ui-text-faint" title="Diisi manual oleh kasir di Excel">-</td>
+            <td class="text-right">${hasS1 ? formatNumberId(day.shift1.cash) : ''}</td>
+            <td class="text-right">${hasS1 ? formatNumberId(day.shift1.qris) : ''}</td>
+            <td class="text-right">${hasS1 ? formatNumberId(day.shift1.debit) : ''}</td>
+            <td class="text-right">${hasS1 ? formatNumberId(day.shift1.kredit) : ''}</td>
+            <td class="text-right">${hasS2 ? formatNumberId(day.shift2.cash) : ''}</td>
+            <td class="text-right">${hasS2 ? formatNumberId(day.shift2.qris) : ''}</td>
+            <td class="text-right">${hasS2 ? formatNumberId(day.shift2.debit) : ''}</td>
+            <td class="text-right">${hasS2 ? formatNumberId(day.shift2.kredit) : ''}</td>
+            <td class="text-right font-semibold">${day.totalSales > 0 ? formatNumberId(day.totalSales) : '-'}</td>
+            <td class="text-right font-semibold">${hasNet ? formatNumberId(day.penjBersihPOS) : '-'}</td>
+            <td class="text-right">${hasNet ? formatNumberId(dailyTarget) : '-'}</td>
+            <td class="text-right" style="${diffCellStyle}">${hasNet ? formatSignedNumberId(day.targetDiff) : '-'}</td>
+            <td class="text-right" style="${diffCellStyle}">${hasNet ? `${day.targetPct.toFixed(1)}%` : '-'}</td>
+          </tr>
+        `);
+      }
+
+      // TOTAL MINGGU X
+      const wDiffStyle = w.totals.activeNetDays > 0
+        ? (w.totals.diffActive >= 0 ? 'color:var(--success-text);' : 'color:var(--danger-text);')
+        : '';
+      bodyRows.push(`
+        <tr class="font-mono xls-omi-wtot">
+          <td colspan="3" class="text-center">TOTAL MINGGU ${w.weekNo}</td>
+          <td class="text-right">${formatNumberId(w.totals.s1Cash)}</td>
+          <td class="text-right">${formatNumberId(w.totals.s1Qris)}</td>
+          <td class="text-right">${formatNumberId(w.totals.s1Debit)}</td>
+          <td class="text-right">${formatNumberId(w.totals.s1Kredit)}</td>
+          <td class="text-right">${formatNumberId(w.totals.s2Cash)}</td>
+          <td class="text-right">${formatNumberId(w.totals.s2Qris)}</td>
+          <td class="text-right">${formatNumberId(w.totals.s2Debit)}</td>
+          <td class="text-right">${formatNumberId(w.totals.s2Kredit)}</td>
+          <td class="text-right">${formatNumberId(w.totals.totalSales)}</td>
+          <td class="text-right">${formatNumberId(w.totals.penjBersihPOS)}</td>
+          <td class="text-right">${formatNumberId(w.totals.targetActive)}</td>
+          <td class="text-right" style="${wDiffStyle}">${w.totals.activeNetDays > 0 ? formatSignedNumberId(w.totals.diffActive) : '-'}</td>
+          <td class="text-right" style="${wDiffStyle}">${w.totals.activeNetDays > 0 ? `${w.totals.pctActive.toFixed(1)}%` : '-'}</td>
+        </tr>
+      `);
+
+      // AVERAGE MINGGU X (SPD)
+      const wAvgStyle = w.totals.activeNetDays > 0
+        ? (w.averages.targetDiff >= 0 ? 'color:var(--success-text);' : 'color:var(--danger-text);')
+        : '';
+      bodyRows.push(`
+        <tr class="font-mono xls-omi-wavg">
+          <td colspan="3" class="text-center italic">AVERAGE MINGGU ${w.weekNo} (SPD)</td>
+          <td class="text-right">${formatNumberId(w.averages.s1Cash)}</td>
+          <td class="text-right">${formatNumberId(w.averages.s1Qris)}</td>
+          <td class="text-right">${formatNumberId(w.averages.s1Debit)}</td>
+          <td class="text-right">${formatNumberId(w.averages.s1Kredit)}</td>
+          <td class="text-right">${formatNumberId(w.averages.s2Cash)}</td>
+          <td class="text-right">${formatNumberId(w.averages.s2Qris)}</td>
+          <td class="text-right">${formatNumberId(w.averages.s2Debit)}</td>
+          <td class="text-right">${formatNumberId(w.averages.s2Kredit)}</td>
+          <td class="text-right">${formatNumberId(w.averages.totalSales)}</td>
+          <td class="text-right">${formatNumberId(w.averages.penjBersihPOS)}</td>
+          <td class="text-right">${formatNumberId(dailyTarget)}</td>
+          <td class="text-right" style="${wAvgStyle}">${w.totals.activeNetDays > 0 ? formatSignedNumberId(w.averages.targetDiff) : '-'}</td>
+          <td class="text-right" style="${wAvgStyle}">${w.totals.activeNetDays > 0 ? `${w.averages.targetPct.toFixed(1)}%` : '-'}</td>
+        </tr>
+      `);
+
+      bodyRows.push('<tr class="xls-omi-spacer"><td colspan="16"></td></tr>');
+    }
+
+    // TOTAL BULAN & AVERAGE BULAN (SPD)
+    const mDiffStyle = model.monthlyDiff >= 0 ? 'color:var(--success-text);' : 'color:var(--danger-text);';
+    const mSpdStyle = model.totals.activeNetDays > 0
+      ? (model.averages.targetDiff >= 0 ? 'color:var(--success-text);' : 'color:var(--danger-text);')
       : '';
+    bodyRows.push(`
+      <tr class="font-mono xls-omi-mtot">
+        <td colspan="3" class="text-center">TOTAL BULAN ${escapeHtml(model.monthTitle)}</td>
+        <td class="text-right">${formatNumberId(model.totals.s1Cash)}</td>
+        <td class="text-right">${formatNumberId(model.totals.s1Qris)}</td>
+        <td class="text-right">${formatNumberId(model.totals.s1Debit)}</td>
+        <td class="text-right">${formatNumberId(model.totals.s1Kredit)}</td>
+        <td class="text-right">${formatNumberId(model.totals.s2Cash)}</td>
+        <td class="text-right">${formatNumberId(model.totals.s2Qris)}</td>
+        <td class="text-right">${formatNumberId(model.totals.s2Debit)}</td>
+        <td class="text-right">${formatNumberId(model.totals.s2Kredit)}</td>
+        <td class="text-right">${formatNumberId(model.totals.totalSales)}</td>
+        <td class="text-right">${formatNumberId(model.totals.penjBersihPOS)}</td>
+        <td class="text-right">${formatNumberId(model.monthlyTarget)}</td>
+        <td class="text-right" style="${mDiffStyle}">${formatSignedNumberId(model.monthlyDiff)}</td>
+        <td class="text-right" style="${mDiffStyle}">${model.monthlyPct.toFixed(1)}%</td>
+      </tr>
+      <tr class="font-mono xls-omi-mavg">
+        <td colspan="3" class="text-center italic">AVERAGE BULAN ${escapeHtml(model.monthTitle)} (SPD)</td>
+        <td class="text-right">${formatNumberId(model.averages.s1Cash)}</td>
+        <td class="text-right">${formatNumberId(model.averages.s1Qris)}</td>
+        <td class="text-right">${formatNumberId(model.averages.s1Debit)}</td>
+        <td class="text-right">${formatNumberId(model.averages.s1Kredit)}</td>
+        <td class="text-right">${formatNumberId(model.averages.s2Cash)}</td>
+        <td class="text-right">${formatNumberId(model.averages.s2Qris)}</td>
+        <td class="text-right">${formatNumberId(model.averages.s2Debit)}</td>
+        <td class="text-right">${formatNumberId(model.averages.s2Kredit)}</td>
+        <td class="text-right">${formatNumberId(model.averages.totalSales)}</td>
+        <td class="text-right">${formatNumberId(model.averages.penjBersihPOS)}</td>
+        <td class="text-right">${formatNumberId(dailyTarget)}</td>
+        <td class="text-right" style="${mSpdStyle}">${model.totals.activeNetDays > 0 ? formatSignedNumberId(model.averages.targetDiff) : '-'}</td>
+        <td class="text-right" style="${mSpdStyle}">${model.totals.activeNetDays > 0 ? `${model.averages.targetPct.toFixed(1)}%` : '-'}</td>
+      </tr>
+    `);
 
     const tableHtml = `
       <table class="xls-table">
         <thead>
           <tr>
-            <th class="xls-th-navy text-center">Tanggal</th>
-            <th class="xls-th-navy text-center">Shift</th>
-            <th class="xls-th-navy text-center">Total Struk</th>
-            <th class="xls-th-navy text-right">Penj. Bersih POS</th>
-            <th class="xls-th-navy text-right">Penj. Pulsa</th>
-            <th class="xls-th-navy text-right">Total Diskon</th>
-            <th class="xls-th-navy text-right">Tunai Bersih</th>
-            <th class="xls-th-navy text-right">E-Money &amp; QRIS</th>
-            <th class="xls-th-navy text-right">Debit (DC)</th>
-            <th class="xls-th-navy text-right">Kredit (CC)</th>
-            <th class="xls-th-navy text-right">Kredit Angg.</th>
-            <th class="xls-th-navy text-right">Voucher Toko</th>
-            <th class="xls-th-navy text-right">Total Uang Masuk</th>
-            <th class="xls-th-navy text-right">Total Variance</th>
-            <th class="xls-th-navy text-center">Status Audit</th>
+            <th rowspan="3" class="xls-omi-cream text-center">TGL</th>
+            <th rowspan="3" class="xls-omi-cream text-center">HARI</th>
+            <th rowspan="3" class="xls-omi-cream text-center">LPP</th>
+            <th colspan="4" class="xls-omi-s1 text-center">S A L E S</th>
+            <th colspan="4" class="xls-omi-s2 text-center">S A L E S</th>
+            <th rowspan="3" class="xls-omi-cream text-center">TOTAL SALES</th>
+            <th colspan="4" class="xls-omi-tgt text-center">PERFORMA TARGET &amp; SPD</th>
+          </tr>
+          <tr>
+            <th colspan="4" class="xls-omi-s1 text-center">SHIFT 1</th>
+            <th colspan="4" class="xls-omi-s2 text-center">SHIFT 2</th>
+            <th colspan="4" class="xls-omi-tgt text-center">TARGET HARIAN: ${formatRupiah(dailyTarget)}</th>
+          </tr>
+          <tr>
+            <th class="xls-omi-s1-sub text-right">CASH</th>
+            <th class="xls-omi-s1-sub text-right">QRIS</th>
+            <th class="xls-omi-s1-sub text-right">DEBIT</th>
+            <th class="xls-omi-s1-sub text-right">KREDIT</th>
+            <th class="xls-omi-s2-sub text-right">CASH</th>
+            <th class="xls-omi-s2-sub text-right">QRIS</th>
+            <th class="xls-omi-s2-sub text-right">DEBIT</th>
+            <th class="xls-omi-s2-sub text-right">KREDIT</th>
+            <th class="xls-omi-tgt-sub text-right">PENJ. BERSIH</th>
+            <th class="xls-omi-tgt-sub text-right">TARGET</th>
+            <th class="xls-omi-tgt-sub text-right">SELISIH (+/-)</th>
+            <th class="xls-omi-tgt-sub text-right">% CAPAI</th>
           </tr>
         </thead>
-        <tbody>${bodyRows}${capRow}</tbody>
-        <tfoot>
-          <tr class="xls-total-row font-mono">
-            <td class="text-center">GRAND TOTAL</td>
-            <td class="text-center">${sumShift}</td>
-            <td class="text-center">${sumStruk}</td>
-            <td class="text-right">${formatRupiah(sumBersih)}</td>
-            <td class="text-right">${formatRupiah(sumPulsa)}</td>
-            <td class="text-right">${formatRupiah(sumDiskon)}</td>
-            <td class="text-right">${formatRupiah(sumTunai)}</td>
-            <td class="text-right">${formatRupiah(sumEmoney)}</td>
-            <td class="text-right">${formatRupiah(sumDC)}</td>
-            <td class="text-right">${formatRupiah(sumCC)}</td>
-            <td class="text-right">${formatRupiah(sumKredit)}</td>
-            <td class="text-right">${formatRupiah(sumVoucher)}</td>
-            <td class="text-right">${formatRupiah(sumBayar)}</td>
-            <td class="text-right">${sumVar > 0 ? `+${formatRupiah(sumVar)}` : formatRupiah(sumVar)}</td>
-            <td class="text-center">100%</td>
-          </tr>
-        </tfoot>
+        <tbody>${bodyRows.join('')}</tbody>
       </table>
     `;
-    const note = '<div class="px-4 py-2 text-[11px] ui-text-muted border-t ui-border">* Catatan: Voucher Toko dipisahkan dari Total Uang Masuk (kas/transfer riil) namun termasuk dalam Penj. Bersih POS sesuai SLIP PENJUALAN resmi OMI.</div>';
-    container.innerHTML = wrapSheetPaper('SHEET 1 — LAPORAN REKAPITULASI PENJUALAN HARIAN', tableHtml, note);
+
+    const extraNotes = [];
+    if (model.mergedShift3Dates.length > 0) {
+      extraNotes.push(`Shift 3+ digabung ke Shift 2 pada tgl ${model.mergedShift3Dates.join(', ')}`);
+    }
+    if (model.totals.kreditAnggota > 0) {
+      extraNotes.push(`Kredit Anggota: ${formatRupiah(model.totals.kreditAnggota)}`);
+    }
+    if (model.totals.voucher > 0) {
+      extraNotes.push(`Voucher Toko: ${formatRupiah(model.totals.voucher)}`);
+    }
+    const noteHtml = `
+      <div class="px-4 py-2 text-[11px] ui-subtle border-t ui-border space-y-1 font-mono">
+        <div class="font-semibold ui-text">
+          Ringkasan ${escapeHtml(model.monthTitle)}: Hari Aktif ${model.totals.activeNetDays}/${model.daysInMonth} hr · Tembus Target ${model.totals.daysReached}/${model.totals.activeNetDays} (${model.reachedPct.toFixed(1)}%) · SPD ${formatRupiah(model.averages.penjBersihPOS)}/hr (${formatSignedRupiah(model.averages.targetDiff)}/hr) · Pace ${model.totals.activeNetDays} hr: ${formatSignedRupiah(model.paceDiff)} · Target Bulan (${model.daysInMonth} hr): ${formatRupiah(model.monthlyTarget)} (${formatSignedRupiah(model.monthlyDiff)})
+        </div>
+        <div class="ui-text-muted font-sans">
+          * Kolom LPP kosong untuk diisi manual kasir. Kolom KREDIT berisi Credit Card (CC) sesuai format OMI; audit Kredit Anggota, EDC &amp; Voucher tersedia di sheet Audit.${extraNotes.length > 0 ? ` (${escapeHtml(extraNotes.join(' · '))})` : ''}
+        </div>
+      </div>
+    `;
+
+    container.innerHTML = wrapSheetPaper(`SHEET ${model.sheetName} — LAPORAN SALES BULANAN ${model.monthTitle}`, tableHtml, noteHtml);
   } else if (currentPreviewSheet === 'shifts') {
     const allRows = currentRecapData.shifts || [];
     const visible = previewShowAllRows ? allRows : allRows.slice(0, PREVIEW_ROW_CAP);
@@ -2711,6 +3572,7 @@ function renderExcelPreviewSheet() {
       const v = s.variance || 0;
       const ket = s.kasAktual == null ? 'BELUM' : (v === 0 ? 'PAS' : (v > 0 ? 'LEBIH' : 'KURANG'));
       const ketCls = ket === 'PAS' ? 'pill-success' : (ket === 'LEBIH' ? 'pill-primary' : (ket === 'KURANG' ? 'pill-danger' : 'pill-neutral'));
+      const tPct = dailyTarget > 0 ? ((s.penjualanBersihPOS || 0) / dailyTarget) * 100 : 0;
       return `
         <tr class="font-mono">
           <td class="text-center font-semibold ui-text">${escapeHtml(s.tanggal)}</td>
@@ -2727,32 +3589,35 @@ function renderExcelPreviewSheet() {
           <td class="text-right" style="color:${s.voucher > 0 ? 'var(--voucher-text)' : 'var(--text-faint)'};">${formatRupiah(s.voucher)}</td>
           <td class="text-right" style="color:${s.totalDiskon > 0 ? 'var(--danger-text)' : 'var(--text-faint)'};">${formatRupiah(s.totalDiskon)}</td>
           <td class="text-right font-semibold ui-text">${formatRupiah(s.penjualanBersihPOS)}</td>
+          <td class="text-right font-semibold" style="color:var(--voucher-text);">${tPct.toFixed(1)}%</td>
         </tr>
       `;
-    }).join('') : '<tr><td colspan="14" class="text-center py-6 ui-text-muted">Belum ada rincian shift.</td></tr>';
+    }).join('') : '<tr><td colspan="15" class="text-center py-6 ui-text-muted">Belum ada rincian shift.</td></tr>';
 
     const capRow = truncated
-      ? `<tr><td colspan="14" class="text-center py-2.5 ui-subtle"><span class="ui-text-muted">Menampilkan ${visible.length} dari ${allRows.length} shift.</span> <button type="button" id="btnPreviewShowAll" class="ui-btn-secondary ml-2 px-2 py-0.5 rounded text-[11px] font-semibold">Tampilkan Semua</button></td></tr>`
+      ? `<tr><td colspan="15" class="text-center py-2.5 ui-subtle"><span class="ui-text-muted">Menampilkan ${visible.length} dari ${allRows.length} shift.</span> <button type="button" id="btnPreviewShowAll" class="ui-btn-secondary ml-2 px-2 py-0.5 rounded text-[11px] font-semibold">Tampilkan Semua</button></td></tr>`
       : '';
 
+    const avgShiftPct = (allRows.length > 0 && dailyTarget > 0) ? ((sumBersih / allRows.length) / dailyTarget) * 100 : 0;
     const tableHtml = `
       <table class="xls-table">
         <thead>
           <tr>
-            <th class="xls-th-navy text-center">Tanggal</th>
-            <th class="xls-th-navy text-center">Shift</th>
-            <th class="xls-th-navy text-left">Kasir</th>
-            <th class="xls-th-navy text-center">Status</th>
-            <th class="xls-th-navy text-center">Audit</th>
-            <th class="xls-th-navy text-center">Struk</th>
-            <th class="xls-th-navy text-right">Cash Awal</th>
-            <th class="xls-th-navy text-right">Tunai Sistem</th>
-            <th class="xls-th-navy text-right">Kas Aktual</th>
-            <th class="xls-th-navy text-right">Variance</th>
-            <th class="xls-th-navy text-center">Ket. Kas</th>
-            <th class="xls-th-navy text-right">Voucher</th>
-            <th class="xls-th-navy text-right">Diskon</th>
-            <th class="xls-th-navy text-right">Penj. Bersih POS</th>
+            <th class="xls-th-teal text-center">Tanggal</th>
+            <th class="xls-th-teal text-center">Shift</th>
+            <th class="xls-th-teal text-left">Kasir</th>
+            <th class="xls-th-teal text-center">Status</th>
+            <th class="xls-th-teal text-center">Audit</th>
+            <th class="xls-th-teal text-center">Struk</th>
+            <th class="xls-th-teal text-right">Cash Awal</th>
+            <th class="xls-th-teal text-right">Tunai Sistem</th>
+            <th class="xls-th-teal text-right">Kas Aktual</th>
+            <th class="xls-th-teal text-right">Variance</th>
+            <th class="xls-th-teal text-center">Ket. Kas</th>
+            <th class="xls-th-teal text-right">Voucher</th>
+            <th class="xls-th-teal text-right">Diskon</th>
+            <th class="xls-th-teal text-right">Penj. Bersih POS</th>
+            <th class="xls-th-teal text-right">% Target Harian</th>
           </tr>
         </thead>
         <tbody>${bodyRows}${capRow}</tbody>
@@ -2768,40 +3633,61 @@ function renderExcelPreviewSheet() {
             <td class="text-right">${formatRupiah(sumVoucher)}</td>
             <td class="text-right">${formatRupiah(sumDiskon)}</td>
             <td class="text-right">${formatRupiah(sumBersih)}</td>
+            <td class="text-right">${avgShiftPct.toFixed(1)}%</td>
           </tr>
         </tfoot>
       </table>
     `;
-    container.innerHTML = wrapSheetPaper('SHEET 2 — RINCIAN REKONSILIASI KAS & AUDIT PER SHIFT', tableHtml);
+    container.innerHTML = wrapSheetPaper('RINCIAN REKONSILIASI KAS & AUDIT PER SHIFT', tableHtml);
   } else if (currentPreviewSheet === 'periodic') {
-    const buildPeriodicBlock = (title, rows, headerCls, badgeBgStyle) => {
+    const buildPeriodicBlock = (title, type, rows, headerCls, badgeBgStyle) => {
       const list = Array.isArray(rows) ? rows : [];
-      let sDays = 0, sStruk = 0, sBersih = 0, sMasuk = 0, sTunai = 0, sEmoney = 0, sEdc = 0, sVoucher = 0;
+      let sDays = 0, sStruk = 0, sBersih = 0, sTarget = 0;
       const trs = list.map(item => {
+        const days = item.activeNetDays || item.days || 0;
+        const bersih = item.penjBersihPOS || 0;
+        const spd = item.spdActual != null ? item.spdActual : (days > 0 ? Math.round(bersih / days) : 0);
+        const spdDiff = item.spdDiff != null ? item.spdDiff : (days > 0 ? (spd - dailyTarget) : 0);
+        let pTarget = item.periodTarget;
+        if (pTarget == null) {
+          if (type === 'monthly') {
+            const mMatch = String(item.sortKey || item.period || '').match(/(\d{4})-(\d{2})/);
+            const dim = item.daysInMonth || (mMatch ? getDaysInMonth(parseInt(mMatch[1], 10), parseInt(mMatch[2], 10)) : 30);
+            pTarget = dailyTarget * dim;
+          } else {
+            pTarget = dailyTarget * days;
+          }
+        }
+        const pDiff = item.periodTargetDiff != null ? item.periodTargetDiff : (bersih - pTarget);
+        const pPct = pTarget > 0 ? Math.round((bersih / pTarget) * 1000) / 10 : 0;
         const denom = (item.totalPenjualan || 0) + (item.voucher || 0);
         const pct = (v) => denom > 0 ? `${(Math.round(((v || 0) / denom) * 1000) / 10)}%` : '0%';
-        sDays += item.days || 0;
+        sDays += days;
         sStruk += item.totalStruk || 0;
-        sBersih += item.penjBersihPOS || 0;
-        sMasuk += item.totalPenjualan || 0;
-        sTunai += item.tunai || 0;
-        sEmoney += item.emoneyQris || 0;
-        sEdc += item.edc || 0;
-        sVoucher += item.voucher || 0;
+        sBersih += bersih;
+        sTarget += pTarget;
+        const spdCls = spdDiff >= 0 ? 'color:var(--success-text);font-weight:700;' : 'color:var(--danger-text);font-weight:700;';
+        const tgtCls = pDiff >= 0 ? 'color:var(--success-text);font-weight:700;' : 'color:var(--danger-text);font-weight:700;';
         return `
           <tr class="font-mono">
             <td class="font-semibold ui-text">${escapeHtml(item.period || item.label || '-')}</td>
             <td class="text-center">${item.days || 0}</td>
             <td class="text-center">${item.totalStruk || 0}</td>
-            <td class="text-right font-semibold ui-text">${formatRupiah(item.penjBersihPOS)}</td>
-            <td class="text-right font-semibold">${formatRupiah(item.totalPenjualan)}</td>
-            <td class="text-right" style="color:var(--success-text);">${formatRupiah(item.tunai)} <span class="ui-text-muted text-[10px]">(${pct(item.tunai)})</span></td>
-            <td class="text-right" style="color:var(--teal-text);">${formatRupiah(item.emoneyQris)} <span class="ui-text-muted text-[10px]">(${pct(item.emoneyQris)})</span></td>
-            <td class="text-right">${formatRupiah(item.edc)} <span class="ui-text-muted text-[10px]">(${pct(item.edc)})</span></td>
-            <td class="text-right" style="color:var(--voucher-text);">${formatRupiah(item.voucher)}</td>
+            <td class="text-right font-semibold ui-text">${formatRupiah(bersih)}</td>
+            <td class="text-right font-semibold">${formatRupiah(spd)}</td>
+            <td class="text-right" style="${spdCls}">${formatSignedRupiah(spdDiff)}</td>
+            <td class="text-right ui-text-secondary">${formatRupiah(pTarget)}</td>
+            <td class="text-right" style="${tgtCls}">${formatSignedRupiah(pDiff)}</td>
+            <td class="text-right font-semibold" style="${tgtCls}">${pPct.toFixed(1)}%</td>
+            <td class="text-right ui-text-muted">${pct(item.tunai)} · ${pct(item.emoneyQris)}</td>
           </tr>
         `;
       }).join('');
+
+      const totSpd = sDays > 0 ? Math.round(sBersih / sDays) : 0;
+      const totSpdDiff = sDays > 0 ? (totSpd - dailyTarget) : 0;
+      const totDiff = sBersih - sTarget;
+      const totPct = sTarget > 0 ? Math.round((sBersih / sTarget) * 1000) / 10 : 0;
       return `
         <div class="xls-section-bar" style="${badgeBgStyle}">${escapeHtml(title)}</div>
         <table class="xls-table">
@@ -2811,25 +3697,27 @@ function renderExcelPreviewSheet() {
               <th class="${headerCls} text-center">Hari</th>
               <th class="${headerCls} text-center">Struk</th>
               <th class="${headerCls} text-right">Penj. Bersih POS</th>
-              <th class="${headerCls} text-right">Uang Masuk Riil</th>
-              <th class="${headerCls} text-right">Tunai (%)</th>
-              <th class="${headerCls} text-right">E-Money / QRIS (%)</th>
-              <th class="${headerCls} text-right">Kartu EDC (%)</th>
-              <th class="${headerCls} text-right">Voucher Toko</th>
+              <th class="${headerCls} text-right">SPD Aktual</th>
+              <th class="${headerCls} text-right">Selisih SPD (+/-)</th>
+              <th class="${headerCls} text-right">Target Periode/Bulan</th>
+              <th class="${headerCls} text-right">Selisih Target (+/-)</th>
+              <th class="${headerCls} text-right">% Capai</th>
+              <th class="${headerCls} text-right">Tunai · QRIS</th>
             </tr>
           </thead>
-          <tbody>${trs || '<tr><td colspan="9" class="text-center py-4 ui-text-muted">Belum ada data.</td></tr>'}</tbody>
+          <tbody>${trs || '<tr><td colspan="10" class="text-center py-4 ui-text-muted">Belum ada data.</td></tr>'}</tbody>
           <tfoot>
             <tr class="xls-total-row font-mono">
               <td>TOTAL</td>
               <td class="text-center">${sDays}</td>
               <td class="text-center">${sStruk}</td>
               <td class="text-right">${formatRupiah(sBersih)}</td>
-              <td class="text-right">${formatRupiah(sMasuk)}</td>
-              <td class="text-right">${formatRupiah(sTunai)}</td>
-              <td class="text-right">${formatRupiah(sEmoney)}</td>
-              <td class="text-right">${formatRupiah(sEdc)}</td>
-              <td class="text-right">${formatRupiah(sVoucher)}</td>
+              <td class="text-right">${formatRupiah(totSpd)}</td>
+              <td class="text-right">${formatSignedRupiah(totSpdDiff)}</td>
+              <td class="text-right">${formatRupiah(sTarget)}</td>
+              <td class="text-right">${formatSignedRupiah(totDiff)}</td>
+              <td class="text-right">${totPct.toFixed(1)}%</td>
+              <td class="text-right">-</td>
             </tr>
           </tfoot>
         </table>
@@ -2841,12 +3729,12 @@ function renderExcelPreviewSheet() {
     const yearly = currentRecapData.periodic?.yearly || aggregateRecapForChart(currentRecapData, 'yearly');
 
     const html = [
-      buildPeriodicBlock('TABEL 1: RINGKASAN MINGGUAN', weekly, 'xls-th-navy', 'background:var(--primary-soft);color:var(--primary-text);'),
-      buildPeriodicBlock('TABEL 2: RINGKASAN BULANAN', monthly, 'xls-th-teal', 'background:var(--teal-soft);color:var(--teal-text);'),
-      buildPeriodicBlock('TABEL 3: RINGKASAN TAHUNAN', yearly, 'xls-th-violet', 'background:var(--voucher-soft);color:var(--voucher-text);')
+      buildPeriodicBlock('TABEL 1: RINGKASAN & PERFORMA SPD MINGGUAN (SENIN–MINGGU)', 'weekly', weekly, 'xls-th-navy', 'background:var(--primary-soft);color:var(--primary-text);'),
+      buildPeriodicBlock('TABEL 2: RINGKASAN & PERFORMA SPD BULANAN (TARGET = TARGET HARIAN × HARI BULAN)', 'monthly', monthly, 'xls-th-teal', 'background:var(--teal-soft);color:var(--teal-text);'),
+      buildPeriodicBlock('TABEL 3: RINGKASAN & PERFORMA SPD TAHUNAN', 'yearly', yearly, 'xls-th-violet', 'background:var(--voucher-soft);color:var(--voucher-text);')
     ].join('<div class="h-3"></div>');
 
-    container.innerHTML = wrapSheetPaper('SHEET 3 — REKAPITULASI MINGGUAN, BULANAN & TAHUNAN', html);
+    container.innerHTML = wrapSheetPaper('RINGKASAN PENJUALAN & PERFORMA SPD (MINGGUAN, BULANAN & TAHUNAN)', html);
   } else {
     // Sheet 4: Audit Kredit Anggota, Kartu EDC, Voucher Toko
     const mc = currentRecapData.audit?.memberCredit || [];
@@ -2975,7 +3863,7 @@ async function executeConfirmedExcelExport() {
   try {
     const res = isTitan
       ? await window.posAPI.exportTitanExcel(currentTitanRecapData)
-      : await window.posAPI.exportExcel(currentRecapData);
+      : await window.posAPI.exportExcel({ ...currentRecapData, dailyTarget: currentDailyTarget });
     if (res && res.success) {
       if (statusEl) {
         statusEl.className = 'pill-success px-2.5 py-1 rounded-md text-xs font-semibold';
@@ -3126,6 +4014,8 @@ function renderPeriodSalesChart() {
   }
 
   // Legend row
+  const colWarning = getCssVar('--warning', '#d97706');
+  const showTargetLine = currentChartSeries === 'total' && currentChartGranularity === 'daily' && currentDailyTarget > 0;
   if (legendRow) {
     if (currentChartSeries === 'total') {
       legendRow.innerHTML = `
@@ -3137,6 +4027,11 @@ function renderPeriodSalesChart() {
           <span class="w-2.5 h-0.5 rounded-full" style="background:${colTeal};border-top:1px dashed ${colTeal};"></span>
           <span>Total Uang Masuk Riil</span>
         </span>
+        ${showTargetLine ? `
+          <span class="inline-flex items-center gap-1.5">
+            <span class="w-3 h-0 border-t-2 border-dashed" style="border-color:${colWarning};"></span>
+            <span>Target Harian (${formatRupiah(currentDailyTarget)})</span>
+          </span>` : ''}
       `;
     } else {
       legendRow.innerHTML = `
@@ -3148,7 +4043,7 @@ function renderPeriodSalesChart() {
   }
 
   // Compute max Y nicely rounded
-  let rawMax = 0;
+  let rawMax = showTargetLine ? currentDailyTarget : 0;
   for (const pt of series) {
     if (currentChartSeries === 'total') {
       rawMax = Math.max(rawMax, pt.penjBersihPOS || 0, pt.totalPenjualan || 0);
@@ -3221,6 +4116,12 @@ function renderPeriodSalesChart() {
     ptsMain.forEach((p, i) => {
       parts.push(`<circle class="chart-dot" data-idx="${i}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${series.length === 1 ? 5.5 : 3.5}" fill="${colSurface}" stroke="${colPrimary}" stroke-width="2.2"/>`);
     });
+
+    if (showTargetLine) {
+      const yT = getY(currentDailyTarget);
+      parts.push(`<line x1="${padL}" y1="${yT.toFixed(1)}" x2="${W - padR}" y2="${yT.toFixed(1)}" stroke="${colWarning}" stroke-width="1.5" stroke-dasharray="6 4" opacity="0.9"/>`);
+      parts.push(`<text x="${(W - padR - 4).toFixed(1)}" y="${(yT - 5).toFixed(1)}" text-anchor="end" fill="${colWarning}" font-size="10" font-weight="700" font-family="ui-monospace, Consolas, monospace">Target ${escapeHtml(formatRupiahCompact(currentDailyTarget))}</text>`);
+    }
   } else {
     const channelDefs = [
       { key: 'emoneyQris', color: colTeal },
@@ -3276,6 +4177,11 @@ function renderPeriodSalesChart() {
       deltaHtml = `<span class="${cls} px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold">${isUp ? '+' : ''}${diffPct}%</span>`;
     }
 
+    const ptSpd = pt.days > 0 ? Math.round((pt.penjBersihPOS || 0) / pt.days) : (pt.penjBersihPOS || 0);
+    const ptSpdDiff = ptSpd - currentDailyTarget;
+    const ptSpdPct = currentDailyTarget > 0 ? Math.round((ptSpd / currentDailyTarget) * 1000) / 10 : 0;
+    const spdColor = ptSpdDiff >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
+
     tooltip.innerHTML = `
       <div class="flex items-center justify-between gap-2 pb-1.5 border-b ui-border">
         <div>
@@ -3286,6 +4192,7 @@ function renderPeriodSalesChart() {
       </div>
       <div class="space-y-1 font-mono text-[11px] tnum">
         <div class="flex justify-between"><span class="ui-text-secondary">Penj. Bersih POS</span><strong class="ui-text">${formatRupiah(pt.penjBersihPOS)}</strong></div>
+        <div class="flex justify-between"><span class="ui-text-secondary">${pt.days > 1 ? 'SPD / Hari' : 'vs Target'}</span><strong style="color:${spdColor};">${formatSignedRupiah(ptSpdDiff)} (${ptSpdPct.toFixed(1)}%)</strong></div>
         <div class="flex justify-between"><span class="ui-text-muted">Uang Masuk Riil</span><span class="ui-text">${formatRupiah(pt.totalPenjualan)}</span></div>
         <div class="flex justify-between"><span style="color:var(--teal-text);">QRIS / E-Money</span><span>${formatRupiah(pt.emoneyQris)}</span></div>
         <div class="flex justify-between"><span style="color:var(--success-text);">Tunai Bersih</span><span>${formatRupiah(pt.tunai)}</span></div>
@@ -3328,12 +4235,14 @@ function renderPeriodTable(res) {
   if (tfoot) tfoot.innerHTML = '';
 
   const daily = res.daily || [];
+  renderPeriodMonthlySpdTable(res);
   if (daily.length === 0) {
     if (summaryEl) summaryEl.textContent = '0 hari';
-    tbody.innerHTML = '<tr><td colspan="14" class="p-8 text-center ui-text-muted">Tidak ada transaksi dalam rentang tanggal yang dipilih.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="15" class="p-8 text-center ui-text-muted">Tidak ada transaksi dalam rentang tanggal yang dipilih.</td></tr>';
     return;
   }
 
+  const target = normalizeDailyTarget(res.dailyTarget || currentDailyTarget);
   const sortedDaily = [...daily].sort((a, b) =>
     toStandardDateKey(a.dateKey || a.tanggal).localeCompare(toStandardDateKey(b.dateKey || b.tanggal))
   );
@@ -3341,6 +4250,7 @@ function renderPeriodTable(res) {
   let grandShift = 0;
   let grandStruk = 0;
   let grandPenjBersih = 0;
+  let grandTargetPace = 0;
   let grandPenjPulsa = 0;
   let grandDiskon = 0;
   let grandTunai = 0;
@@ -3354,9 +4264,11 @@ function renderPeriodTable(res) {
 
   sortedDaily.forEach(d => {
     const sCount = d.shiftCount || 0;
+    const netVal = d.penjBersihPOS || 0;
     grandShift += sCount;
     grandStruk += d.totalStruk || 0;
-    grandPenjBersih += d.penjBersihPOS || 0;
+    grandPenjBersih += netVal;
+    if (netVal > 0) grandTargetPace += target;
     grandPenjPulsa += d.penjPulsa || 0;
     grandDiskon += d.totalDiskon || 0;
     grandTunai += d.tunai || 0;
@@ -3372,6 +4284,12 @@ function renderPeriodTable(res) {
     tr.className = 'recap-row cursor-pointer text-xs';
     tr.title = `Klik untuk membuka Dashboard Harian tanggal ${d.tanggal}`;
 
+    const tEval = evaluateDailyTarget(netVal, target, netVal > 0);
+    const tText = netVal > 0 ? formatSignedRupiah(tEval.diff) : '-';
+    const tStyle = netVal === 0
+      ? 'color:var(--text-faint);'
+      : (tEval.diff >= 0 ? 'color:var(--success-text);font-weight:700;' : 'color:var(--danger-text);font-weight:700;');
+
     const varVal = d.totalVariance || 0;
     const varText = varVal > 0 ? `+${formatRupiah(varVal)}` : formatRupiah(varVal);
     const varStyle = varVal === 0
@@ -3382,7 +4300,8 @@ function renderPeriodTable(res) {
       <td class="py-2 px-2.5 font-semibold ui-text whitespace-nowrap">${escapeHtml(d.tanggal)}</td>
       <td class="py-2 px-2 text-center ui-text-muted">${sCount || '-'}</td>
       <td class="py-2 px-2 text-center ui-text-secondary font-medium">${d.totalStruk || 0}</td>
-      <td class="py-2 px-2.5 text-right font-semibold ui-text whitespace-nowrap">${formatRupiah(d.penjBersihPOS)}</td>
+      <td class="py-2 px-2.5 text-right font-semibold ui-text whitespace-nowrap">${formatRupiah(netVal)}</td>
+      <td class="py-2 px-2.5 text-right whitespace-nowrap" style="${tStyle}" title="${netVal > 0 ? `${tEval.pct.toFixed(1)}% dari target ${formatRupiah(target)}` : ''}">${tText}</td>
       <td class="py-2 px-2.5 text-right ui-text-muted whitespace-nowrap">${formatRupiah(d.penjPulsa)}</td>
       <td class="py-2 px-2.5 text-right whitespace-nowrap" style="color:${d.totalDiskon > 0 ? 'var(--danger-text)' : 'var(--text-faint)'};">${formatRupiah(d.totalDiskon)}</td>
       <td class="py-2 px-2.5 text-right whitespace-nowrap" style="color:var(--success-text);">${formatRupiah(d.tunai)}</td>
@@ -3416,6 +4335,8 @@ function renderPeriodTable(res) {
     summaryEl.textContent = `${sortedDaily.length} hari · ${grandShift} shift · ${grandStruk.toLocaleString('id-ID')} struk`;
   }
 
+  const grandTargetDiff = grandPenjBersih - grandTargetPace;
+  const grandTargetStyle = grandTargetDiff >= 0 ? 'color:var(--success-text);' : 'color:var(--danger-text);';
   const grandVarText = grandVar > 0 ? `+${formatRupiah(grandVar)}` : formatRupiah(grandVar);
   const grandVarStyle = grandVar === 0
     ? 'color:var(--success-text);'
@@ -3427,6 +4348,7 @@ function renderPeriodTable(res) {
       <td class="py-2.5 px-2 text-center ui-text">${grandShift}</td>
       <td class="py-2.5 px-2 text-center ui-text">${grandStruk}</td>
       <td class="py-2.5 px-2.5 text-right ui-text whitespace-nowrap">${formatRupiah(grandPenjBersih)}</td>
+      <td class="py-2.5 px-2.5 text-right whitespace-nowrap" style="${grandTargetStyle}">${formatSignedRupiah(grandTargetDiff)}</td>
       <td class="py-2.5 px-2.5 text-right ui-text-muted whitespace-nowrap">${formatRupiah(grandPenjPulsa)}</td>
       <td class="py-2.5 px-2.5 text-right whitespace-nowrap" style="color:var(--danger-text);">${formatRupiah(grandDiskon)}</td>
       <td class="py-2.5 px-2.5 text-right whitespace-nowrap" style="color:var(--success-text);">${formatRupiah(grandTunai)}</td>
@@ -3446,6 +4368,66 @@ function renderPeriodTable(res) {
     const trFoot = document.createElement('tr');
     trFoot.innerHTML = footerRowHtml;
     tbody.appendChild(trFoot);
+  }
+}
+
+function renderPeriodMonthlySpdTable(res) {
+  const tbody = document.getElementById('tbodyPeriodMonthlySpd');
+  const tfoot = document.getElementById('tfootPeriodMonthlySpd');
+  const countEl = document.getElementById('lblRecapMonthlyTabCount');
+  if (!tbody) return;
+
+  tbody.innerHTML = '';
+  if (tfoot) tfoot.innerHTML = '';
+
+  const perf = res?.targetPerformance || computePeriodTargetPerformance(res?.daily || [], currentDailyTarget);
+  const months = Array.isArray(perf.months) ? perf.months : [];
+  if (countEl) countEl.textContent = `(${months.length})`;
+
+  if (months.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="10" class="p-8 text-center ui-text-muted">Belum ada data bulanan pada rentang ini.</td></tr>';
+    return;
+  }
+
+  let sumStruk = 0;
+  months.forEach(m => {
+    sumStruk += m.totalStruk || 0;
+    const spdStyle = m.spdDiff >= 0 ? 'color:var(--success-text);font-weight:700;' : 'color:var(--danger-text);font-weight:700;';
+    const mStyle = m.monthlyDiff >= 0 ? 'color:var(--success-text);font-weight:700;' : 'color:var(--danger-text);font-weight:700;';
+    const tr = document.createElement('tr');
+    tr.className = 'recap-row text-xs';
+    tr.innerHTML = `
+      <td class="py-2 px-3 font-semibold ui-text whitespace-nowrap">${escapeHtml(m.monthLabel)} <span class="pill-neutral ml-1 px-1.5 py-0.5 rounded text-[10px]">${escapeHtml(m.sheetName)}</span></td>
+      <td class="py-2 px-2.5 text-center ui-text-secondary whitespace-nowrap">${m.activeDays} / ${m.daysInMonth} hr</td>
+      <td class="py-2 px-2.5 text-center ui-text-secondary">${(m.totalStruk || 0).toLocaleString('id-ID')}</td>
+      <td class="py-2 px-2.5 text-right font-semibold ui-text whitespace-nowrap">${formatRupiah(m.totalNetSales)}</td>
+      <td class="py-2 px-2.5 text-right font-semibold ui-text whitespace-nowrap">${formatRupiah(m.spdActual)}</td>
+      <td class="py-2 px-2.5 text-right whitespace-nowrap" style="${spdStyle}">${formatSignedRupiah(m.spdDiff)}</td>
+      <td class="py-2 px-2.5 text-right ui-text-secondary whitespace-nowrap">${formatRupiah(m.monthlyTarget)}</td>
+      <td class="py-2 px-2.5 text-right whitespace-nowrap" style="${mStyle}">${formatSignedRupiah(m.monthlyDiff)}</td>
+      <td class="py-2 px-2.5 text-right whitespace-nowrap" style="${mStyle}">${m.monthlyPct.toFixed(1)}%</td>
+      <td class="py-2 px-2.5 text-center ui-text-secondary whitespace-nowrap">${m.daysReached}/${m.activeDays} (${m.reachedPct.toFixed(0)}%)</td>
+    `;
+    tbody.appendChild(tr);
+  });
+
+  if (tfoot) {
+    const spdStyle = perf.spdDiff >= 0 ? 'color:var(--success-text);' : 'color:var(--danger-text);';
+    const mStyle = perf.monthlyDiff >= 0 ? 'color:var(--success-text);' : 'color:var(--danger-text);';
+    tfoot.innerHTML = `
+      <tr class="text-xs">
+        <td class="py-2.5 px-3 uppercase tracking-wider whitespace-nowrap" style="color:var(--primary-text);">TOTAL (${months.length} BULAN)</td>
+        <td class="py-2.5 px-2.5 text-center ui-text whitespace-nowrap">${perf.activeDays} / ${perf.monthlyCalendarDays} hr</td>
+        <td class="py-2.5 px-2.5 text-center ui-text">${sumStruk.toLocaleString('id-ID')}</td>
+        <td class="py-2.5 px-2.5 text-right ui-text whitespace-nowrap">${formatRupiah(perf.totalNetSales)}</td>
+        <td class="py-2.5 px-2.5 text-right ui-text whitespace-nowrap">${formatRupiah(perf.spdActual)}</td>
+        <td class="py-2.5 px-2.5 text-right whitespace-nowrap" style="${spdStyle}">${formatSignedRupiah(perf.spdDiff)}</td>
+        <td class="py-2.5 px-2.5 text-right ui-text whitespace-nowrap">${formatRupiah(perf.monthlyTargetTotal)}</td>
+        <td class="py-2.5 px-2.5 text-right whitespace-nowrap" style="${mStyle}">${formatSignedRupiah(perf.monthlyDiff)}</td>
+        <td class="py-2.5 px-2.5 text-right whitespace-nowrap" style="${mStyle}">${perf.monthlyPct.toFixed(1)}%</td>
+        <td class="py-2.5 px-2.5 text-center ui-text whitespace-nowrap">${perf.daysReached}/${perf.activeDays} (${perf.reachedPct.toFixed(0)}%)</td>
+      </tr>
+    `;
   }
 }
 
@@ -4446,18 +5428,29 @@ function renderTitanExcelPreviewSheet() {
 // ============================================================================
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
+    DEFAULT_DAILY_TARGET,
     calculatePaymentCardMetrics,
     calcCardMetrics: calculatePaymentCardMetrics,
     getPaymentMetrics: calculatePaymentCardMetrics,
     filterReceipts,
     cleanReceiptLines,
     formatRupiah,
+    formatSignedRupiah,
     formatRupiahCompact,
     combineShifts,
     aggregateRecapForChart,
     validateRecapDateRange,
     buildExcelPreviewSummary,
     aggregateTitanChartData,
-    computeTitanPresetRange
+    computeTitanPresetRange,
+    normalizeDailyTarget,
+    getDaysInMonth,
+    getMonthlyTarget,
+    formatMonthSheetName,
+    getCalendarWeeksInMonth,
+    getCalendarWeekInMonth,
+    evaluateDailyTarget,
+    buildMonthlySalesModel,
+    computePeriodTargetPerformance
   };
 }
