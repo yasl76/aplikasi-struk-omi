@@ -230,7 +230,8 @@ function loadConfig(configPath) {
     watchedFolder: null,
     windowBounds: { width: 1366, height: 850, x: 100, y: 100 },
     selectedDate: null,
-    activeTab: 'shift-1'
+    activeTab: 'shift-1',
+    dailyTarget: 4725000
   };
   return safeReadJsonSync(configPath, defaultConfig);
 }

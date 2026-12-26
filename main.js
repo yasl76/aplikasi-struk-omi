@@ -11,6 +11,7 @@ const securityGuard = require('./src/core/securityGuard');
 const watcher = require('./src/core/watcher');
 const excelExporter = require('./src/core/excelExporter');
 const titanTracker = require('./src/core/titanTracker');
+const targetTracker = require('./src/core/targetTracker');
 
 const HISTORY_CACHE_VERSION = 3;
 
@@ -178,6 +179,7 @@ ipcMain.handle('pos:get-initial-state', async () => {
   const cfg = cache.loadConfig(getConfigPath()) || {};
   let folder = (typeof cfg.watchedFolder === 'string' && cfg.watchedFolder.trim()) ? cfg.watchedFolder : null;
   const theme = cfg.theme === 'dark' ? 'dark' : 'light';
+  const dailyTarget = targetTracker.normalizeDailyTarget(cfg.dailyTarget);
 
   // B-01: Validate persisted watchedFolder before watching (block missing/system dirs)
   if (folder) {
@@ -213,6 +215,7 @@ ipcMain.handle('pos:get-initial-state', async () => {
     return {
       watchedFolder: folder,
       theme,
+      dailyTarget,
       availableDates: scan.availableDates || [],
       validFilesCount: scan.validFilesCount || 0,
       blockedFiles: blocked
@@ -222,6 +225,7 @@ ipcMain.handle('pos:get-initial-state', async () => {
   return {
     watchedFolder: null,
     theme,
+    dailyTarget,
     availableDates: [],
     validFilesCount: 0,
     blockedFiles: []
@@ -232,6 +236,16 @@ ipcMain.handle('pos:save-theme', async (event, theme) => {
   const normalized = theme === 'dark' ? 'dark' : 'light';
   updateAppConfig({ theme: normalized });
   return { success: true, theme: normalized };
+});
+
+ipcMain.handle('pos:save-target', async (event, rawTarget) => {
+  const num = Number(rawTarget);
+  if (!Number.isFinite(num) || num <= 0) {
+    return { success: false, error: 'Target harian harus berupa angka positif' };
+  }
+  const normalized = Math.round(num);
+  updateAppConfig({ dailyTarget: normalized });
+  return { success: true, dailyTarget: normalized };
 });
 
 ipcMain.handle('pos:select-folder', async () => {
@@ -687,36 +701,39 @@ ipcMain.handle('pos:get-period-recap', async (event, payload = {}) => {
     meta
   } = loadCachedDaySummaries(startDate, endDate);
 
-  // Periodic aggregations: Weekly, Monthly, and Yearly (single source of truth for Chart & Excel Sheet 3)
+  const cfg = cache.loadConfig(getConfigPath()) || {};
+  const dailyTarget = targetTracker.normalizeDailyTarget(
+    payload && payload.dailyTarget != null ? payload.dailyTarget : cfg.dailyTarget
+  );
+
+  // Periodic aggregations: Weekly (Senin-Minggu), Monthly, and Yearly (single source of truth for Chart & Excel)
   const weeklyMap = {};
   const monthlyMap = {};
   const yearlyMap = {};
 
   for (const d of dailyRecap) {
     const sDate = toStandardDateKey(d.dateKey || d.tanggal);
-    let y = '2026', m = '01', day = '01';
-    if (sDate.length === 8) {
-      y = sDate.substring(0, 4);
-      m = sDate.substring(4, 6);
-      day = sDate.substring(6, 8);
-    }
+    const weekInfo = targetTracker.getCalendarWeekInMonth(sDate);
+    const y = String(weekInfo.year);
+    const m = String(weekInfo.month).padStart(2, '0');
     const monthName = MONTH_SHORT_ID[m] || m;
-    const dayNum = parseInt(day, 10) || 1;
-    const weekNum = Math.min(Math.ceil(dayNum / 7), 5);
+    const daysInMonth = targetTracker.getDaysInMonth(weekInfo.year, weekInfo.month);
 
-    const weekSort = `${y}-${m}-W${weekNum}`;
-    const weekLabel = `Minggu ${weekNum} (${monthName} ${y})`;
+    const weekSort = weekInfo.sortKey;
+    const weekLabel = weekInfo.label;
     const monthSort = `${y}-${m}`;
     const monthLabel = `${monthName} ${y}`;
     const yearSort = y;
     const yearLabel = `Tahun ${y}`;
 
-    const accumulate = (map, sortKey, label) => {
+    const accumulate = (map, sortKey, label, extraMeta = {}) => {
       if (!map[sortKey]) {
         map[sortKey] = {
           sortKey,
           period: label,
           days: 0,
+          activeNetDays: 0,
+          daysReached: 0,
           totalStruk: 0,
           penjBersihPOS: 0,
           penjPulsa: 0,
@@ -727,13 +744,19 @@ ipcMain.handle('pos:get-period-recap', async (event, payload = {}) => {
           edc: 0,
           kreditAnggota: 0,
           voucher: 0,
-          totalVariance: 0
+          totalVariance: 0,
+          ...extraMeta
         };
       }
       const bucket = map[sortKey];
+      const net = d.penjBersihPOS || 0;
       bucket.days += 1;
+      if (net > 0) {
+        bucket.activeNetDays += 1;
+        if (net >= dailyTarget) bucket.daysReached += 1;
+      }
       bucket.totalStruk += d.totalStruk || 0;
-      bucket.penjBersihPOS += d.penjBersihPOS || 0;
+      bucket.penjBersihPOS += net;
       bucket.penjPulsa += d.penjPulsa || 0;
       bucket.totalDiskon += d.totalDiskon || 0;
       bucket.totalPenjualan += d.totalPembayaran || 0;
@@ -745,18 +768,39 @@ ipcMain.handle('pos:get-period-recap', async (event, payload = {}) => {
       bucket.totalVariance += d.totalVariance || 0;
     };
 
-    accumulate(weeklyMap, weekSort, weekLabel);
-    accumulate(monthlyMap, monthSort, monthLabel);
+    accumulate(weeklyMap, weekSort, weekLabel, { shortLabel: weekInfo.shortLabel });
+    accumulate(monthlyMap, monthSort, monthLabel, {
+      year: weekInfo.year,
+      month: weekInfo.month,
+      daysInMonth,
+      sheetName: targetTracker.formatMonthSheetName(weekInfo.year, weekInfo.month)
+    });
     accumulate(yearlyMap, yearSort, yearLabel);
   }
 
-  const finalizeBuckets = (map) => Object.values(map)
+  const finalizeBuckets = (map, type) => Object.values(map)
     .sort((a, b) => a.sortKey.localeCompare(b.sortKey))
     .map(item => {
       const denom = (item.totalPenjualan + item.voucher) > 0 ? (item.totalPenjualan + item.voucher) : 0;
       const pct = (v) => denom > 0 ? Math.round((v / denom) * 1000) / 10 : 0;
+      const activeDays = item.activeNetDays || item.days || 0;
+      const spdActual = activeDays > 0 ? Math.round(item.penjBersihPOS / activeDays) : 0;
+      const spdDiff = activeDays > 0 ? (spdActual - dailyTarget) : 0;
+      const spdPct = (activeDays > 0 && dailyTarget > 0) ? Math.round((spdActual / dailyTarget) * 1000) / 10 : 0;
+      const periodTarget = type === 'monthly' && item.daysInMonth
+        ? dailyTarget * item.daysInMonth
+        : dailyTarget * activeDays;
+      const periodTargetDiff = item.penjBersihPOS - periodTarget;
+      const periodTargetPct = periodTarget > 0 ? Math.round((item.penjBersihPOS / periodTarget) * 1000) / 10 : 0;
       return {
         ...item,
+        dailyTarget,
+        spdActual,
+        spdDiff,
+        spdPct,
+        periodTarget,
+        periodTargetDiff,
+        periodTargetPct,
         tunaiPct: pct(item.tunai),
         emoneyPct: pct(item.emoneyQris),
         edcPct: pct(item.edc),
@@ -766,14 +810,18 @@ ipcMain.handle('pos:get-period-recap', async (event, payload = {}) => {
     });
 
   const periodic = {
-    weekly: finalizeBuckets(weeklyMap),
-    monthly: finalizeBuckets(monthlyMap),
-    yearly: finalizeBuckets(yearlyMap)
+    weekly: finalizeBuckets(weeklyMap, 'weekly'),
+    monthly: finalizeBuckets(monthlyMap, 'monthly'),
+    yearly: finalizeBuckets(yearlyMap, 'yearly')
   };
+
+  const targetPerformance = targetTracker.computePeriodTargetPerformance(dailyRecap, dailyTarget);
 
   return {
     startDate: startDate || '',
     endDate: endDate || '',
+    dailyTarget,
+    targetPerformance,
     daily: dailyRecap,
     shifts: shiftRecap,
     periodic,
@@ -786,9 +834,19 @@ ipcMain.handle('pos:get-period-recap', async (event, payload = {}) => {
   };
 });
 
-function buildSuggestedExcelFilename(recapData, prefix = 'Rekap_POS') {
+function buildSuggestedExcelFilename(recapData, prefix = 'Laporan_Sales_OMI') {
   const s = toStandardDateKey(recapData?.startDate);
   const e = toStandardDateKey(recapData?.endDate);
+
+  if (prefix === 'Laporan_Sales_OMI') {
+    const monthlyList = Array.isArray(recapData?.targetPerformance?.months)
+      ? recapData.targetPerformance.months
+      : [];
+    if (monthlyList.length === 1 && (!s || !e || s.substring(0, 6) === e.substring(0, 6))) {
+      return `${prefix}_${monthlyList[0].sheetName}.xlsx`;
+    }
+  }
+
   if (s && e) {
     return s === e ? `${prefix}_${s}.xlsx` : `${prefix}_${s}_sd_${e}.xlsx`;
   }
@@ -808,10 +866,17 @@ ipcMain.handle('pos:export-excel', async (event, recapData) => {
   if (!recapData || typeof recapData !== 'object' || Array.isArray(recapData)) {
     return { error: 'Data rekap tidak valid untuk ekspor Excel' };
   }
-  const defaultFilename = buildSuggestedExcelFilename(recapData, 'Rekap_POS');
+  const cfg = cache.loadConfig(getConfigPath()) || {};
+  const payload = {
+    ...recapData,
+    dailyTarget: targetTracker.normalizeDailyTarget(
+      recapData.dailyTarget != null ? recapData.dailyTarget : cfg.dailyTarget
+    )
+  };
+  const defaultFilename = buildSuggestedExcelFilename(payload, 'Laporan_Sales_OMI');
   const dialogParent = (mainWindow && !mainWindow.isDestroyed()) ? mainWindow : undefined;
   const result = await dialog.showSaveDialog(dialogParent, {
-    title: 'Simpan Laporan Rekap POS Excel (.xlsx)',
+    title: 'Simpan Laporan Sales Bulanan & Rekap POS Excel (.xlsx)',
     defaultPath: defaultFilename,
     filters: [{ name: 'Excel Workbook', extensions: ['xlsx'] }]
   });
@@ -821,7 +886,7 @@ ipcMain.handle('pos:export-excel', async (event, recapData) => {
   }
 
   try {
-    await excelExporter.exportExcel(recapData, result.filePath);
+    await excelExporter.exportExcel(payload, result.filePath);
     return { success: true, filePath: result.filePath };
   } catch (err) {
     return { error: err.message };

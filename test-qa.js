@@ -146,7 +146,8 @@ class TestRunner {
       'Tier 4: Real-World Acceptance Benchmarks (5 Tests)',
       'Tier 5: Voucher, Multi-Shift, Auto-Audit, Chart & Styled Excel (10 Tests)',
       'Tier 6: Date Validation, Excel Preview & 500-File Store-Scale (6 Tests)',
-      'Tier 7: Rekap Barang Keluar TITAN / TTN (PLU 74*) & Bug Audit Regressions (7 Tests)'
+      'Tier 7: Rekap Barang Keluar TITAN / TTN (PLU 74*) & Bug Audit Regressions (7 Tests)',
+      'Tier 8: Laporan Sales Bulanan OMI & Reach Target / Performa SPD (8 Tests)'
     ];
 
     for (const tier of tiers) {
@@ -228,7 +229,32 @@ runner.register(T1, 'T1_F04_READONLY_ENFORCE', 'Verifies parser and watcher neve
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pos_test_ro_'));
   try {
     const testFile = path.join(tempDir, '02-20261109-10.TXT');
-    fs.copyFileSync(getSampleLogPath(1), testFile);
+    const samplePath = getSampleLogPath(1);
+    if (samplePath) {
+      fs.copyFileSync(samplePath, testFile);
+    } else {
+      const syntheticLog = [
+        '============ INISIALISASI ==============',
+        'Station : 02       Tanggal : 09-11-2026 ',
+        'Shift   : 1        Jam     :   07:02:19 ',
+        '------------ INISIALISASI --------------',
+        'ID Kasir   : K01',
+        'Nama Kasir : KASIR DEMO 1',
+        'Cash Awal  : Rp. 228.000',
+        '============ INISIALISASI ==============',
+        '========================================',
+        '1.  08:10:00  K01  02',
+        '----------------------------------------',
+        '2001001 AQUA 600ML           2  4.000      8.000',
+        '----------------------------------------',
+        'HARGA JUAL     :      8.000',
+        'TOTAL          :      8.000',
+        'TUNAI          :     10.000',
+        'KEMBALI        :      2.000',
+        '========================================'
+      ].join('\n');
+      fs.writeFileSync(testFile, syntheticLog, 'utf8');
+    }
     
     const initialStat = fs.statSync(testFile);
     const initialDir = fs.readdirSync(tempDir);
@@ -794,8 +820,8 @@ runner.register(T1, 'T1_F35_UI_BLOCKED_MODAL', 'Verifies modal list representati
   assert.match(html, /blocked|security.*modal/i, 'index.html must contain blocked files modal');
 });
 
-// Feature 36: Excel Export Sheet 1 (Rekap Harian)
-runner.register(T1, 'T1_F36_XLS_REKAP_HARIAN', 'Validates sheet name, columns, and Grand Total summary formula', async () => {
+// Feature 36: Excel Export Monthly Sales Sheet (OMI Format)
+runner.register(T1, 'T1_F36_XLS_REKAP_HARIAN', 'Validates monthly OMI sheet name, weekly/monthly blocks, and live SUM formulas', async () => {
   const exporter = safeRequire('src/core/excelExporter.js');
   const exportFn = exporter.exportExcel || exporter.exportMultiSheetExcel || exporter.generateExcelWorkbook;
   assert.strictEqual(typeof exportFn, 'function', 'excelExporter.js must export exportExcel');
@@ -817,10 +843,12 @@ runner.register(T1, 'T1_F36_XLS_REKAP_HARIAN', 'Validates sheet name, columns, a
     await exportFn(mockRecap, tempFile);
     assert.ok(fs.existsSync(tempFile), 'Excel file not generated');
     const wb = xlsx.readFile(tempFile);
-    assert.ok(wb.SheetNames.includes('Rekap Harian'), 'Sheet Rekap Harian missing');
-    const sheet = wb.Sheets['Rekap Harian'];
-    const rows = xlsx.utils.sheet_to_json(sheet);
-    assert.ok(rows.length > 0, 'Rekap Harian sheet is empty');
+    assert.ok(wb.SheetNames.includes('NOV-26'), `Monthly OMI sheet NOV-26 missing, got: ${wb.SheetNames.join(', ')}`);
+    const sheet = wb.Sheets['NOV-26'];
+    const rows = xlsx.utils.sheet_to_json(sheet, { header: 1 });
+    assert.ok(rows.length > 35, 'Monthly OMI sheet must contain full calendar month + weekly/monthly totals');
+    const flatText = JSON.stringify(rows);
+    assert.ok(flatText.includes('TOTAL MINGGU 1') && flatText.includes('TOTAL BULAN NOVEMBER 2026'), 'Monthly OMI totals missing');
   } finally {
     if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
   }
@@ -854,8 +882,8 @@ runner.register(T1, 'T1_F37_XLS_RINCIAN_SHIFT', 'Validates per-shift row structu
   }
 });
 
-// Feature 38: Excel Export Sheet 3 (Rekap Mingguan & Bulanan)
-runner.register(T1, 'T1_F38_XLS_PERIODIC', 'Validates weekly/monthly groupings and payment percentage formulas', async () => {
+// Feature 38: Excel Export Supporting Sheet (Ringkasan & Performa SPD)
+runner.register(T1, 'T1_F38_XLS_PERIODIC', 'Validates weekly/monthly groupings, SPD metrics, and payment percentage columns', async () => {
   const exporter = safeRequire('src/core/excelExporter.js');
   const exportFn = exporter.exportExcel || exporter.exportMultiSheetExcel || exporter.generateExcelWorkbook;
   assert.strictEqual(typeof exportFn, 'function', 'excelExporter.js must export exportExcel');
@@ -876,7 +904,7 @@ runner.register(T1, 'T1_F38_XLS_PERIODIC', 'Validates weekly/monthly groupings a
     await exportFn(mockRecap, tempFile);
     assert.ok(fs.existsSync(tempFile), 'Excel file not generated');
     const wb = xlsx.readFile(tempFile);
-    assert.ok(wb.SheetNames.includes('Rekap Mingguan & Bulanan'), 'Sheet Rekap Mingguan & Bulanan missing');
+    assert.ok(wb.SheetNames.includes('Ringkasan & Performa SPD'), 'Sheet Ringkasan & Performa SPD missing');
   } finally {
     if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
   }
@@ -1360,10 +1388,10 @@ runner.register(T3, 'T3_C06_EXCEL_EXPORT_FULL_DATASET', 'Generates valid multi-s
     await exportFn(fullDataset, tempPath);
     assert.ok(fs.existsSync(tempPath), 'Excel output file missing');
     const wb = xlsx.readFile(tempPath);
-    assert.strictEqual(wb.SheetNames.length, 4, 'Workbook must contain exactly 4 sheets');
-    assert.ok(wb.SheetNames.includes('Rekap Harian'));
+    assert.strictEqual(wb.SheetNames.length, 4, 'Single-month workbook must contain 1 monthly sheet + 3 supporting sheets');
+    assert.ok(wb.SheetNames.includes('NOV-26'));
     assert.ok(wb.SheetNames.includes('Rincian Per Shift'));
-    assert.ok(wb.SheetNames.includes('Rekap Mingguan & Bulanan'));
+    assert.ok(wb.SheetNames.includes('Ringkasan & Performa SPD'));
     assert.ok(wb.SheetNames.includes('Audit Kredit & Kartu EDC'));
   } finally {
     if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
@@ -1584,8 +1612,8 @@ runner.register(T4, 'T4_R05_EXCEL_4_SHEETS_EXPORT', 'Multi-day export produces v
     assert.ok(fs.existsSync(outputPath), 'Excel output file missing');
     const wb = xlsx.readFile(outputPath);
     
-    const expectedSheets = ['Rekap Harian', 'Rincian Per Shift', 'Rekap Mingguan & Bulanan', 'Audit Kredit & Kartu EDC'];
-    assert.strictEqual(wb.SheetNames.length, 4, 'Workbook must contain exactly 4 sheets');
+    const expectedSheets = ['NOV-26', 'Rincian Per Shift', 'Ringkasan & Performa SPD', 'Audit Kredit & Kartu EDC'];
+    assert.strictEqual(wb.SheetNames.length, 4, 'Single-month workbook must contain 1 monthly sheet + 3 supporting sheets');
     for (const s of expectedSheets) {
       assert.ok(wb.SheetNames.includes(s), `Missing sheet: ${s}`);
       const sheetData = xlsx.utils.sheet_to_json(wb.Sheets[s]);
@@ -2094,9 +2122,10 @@ runner.register(T5, 'T5_V10_STYLED_EXCEL_AND_VOUCHER_AUDIT', 'Verifies xlsx-js-s
     // Verify sheets and content
     const wb = xlsx.readFile(outputPath);
     assert.strictEqual(wb.SheetNames.length, 4);
+    assert.ok(wb.SheetNames.includes('DES-26'), 'Expected DES-26 monthly sheet');
 
-    const s3Text = JSON.stringify(xlsx.utils.sheet_to_json(wb.Sheets['Rekap Mingguan & Bulanan'], { header: 1 }));
-    assert.ok(s3Text.includes('Tahun 2026'), 'Sheet 3 must include Yearly summary table');
+    const s3Text = JSON.stringify(xlsx.utils.sheet_to_json(wb.Sheets['Ringkasan & Performa SPD'], { header: 1 }));
+    assert.ok(s3Text.includes('Tahun 2026'), 'Ringkasan & Performa SPD must include Yearly summary table');
 
     const s4Text = JSON.stringify(xlsx.utils.sheet_to_json(wb.Sheets['Audit Kredit & Kartu EDC'], { header: 1 }));
     assert.ok(s4Text.includes('AUDIT TRANSAKSI VOUCHER TOKO'), 'Sheet 4 must include Audit Voucher Toko section');
@@ -2107,6 +2136,7 @@ runner.register(T5, 'T5_V10_STYLED_EXCEL_AND_VOUCHER_AUDIT', 'Verifies xlsx-js-s
     assert.ok(stylesXml && stylesXml.length > 5000, 'xl/styles.xml must contain rich style definitions');
     assert.ok(stylesXml.includes('101828'), 'xl/styles.xml must contain dark navy title banner fill');
     assert.ok(stylesXml.includes('1E3A8A'), 'xl/styles.xml must contain deep blue table header fill');
+    assert.ok(stylesXml.includes('FEF3C7'), 'xl/styles.xml must contain soft cream OMI header fill');
     assert.ok(stylesXml.includes('style="double"'), 'xl/styles.xml must contain accounting double bottom border on Grand Total');
   } finally {
     if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath);
@@ -2167,7 +2197,9 @@ runner.register(T6, 'T6_S02_EXCEL_PREVIEW_SUMMARY', 'Builds accurate 4-sheet pre
   assert.strictEqual(summary.voucher, 15000);
   assert.strictEqual(summary.shortCardCount, 1);
   assert.strictEqual(summary.totalAuditCount, 5);
-  assert.strictEqual(summary.suggestedFilename, 'Rekap_POS_20260226_sd_20261215.xlsx');
+  assert.deepStrictEqual(summary.monthlySheetNames, ['FEB-26', 'DES-26']);
+  assert.strictEqual(summary.sheetCount, 5);
+  assert.strictEqual(summary.suggestedFilename, 'Laporan_Sales_OMI_20260226_sd_20261215.xlsx');
 });
 
 // T6_S03: Security Guard blocked-files audit deduplication under repeated scans
@@ -2301,7 +2333,7 @@ runner.register(T6, 'T6_S05_UI_MODAL_AND_WARNING_MARKUP', 'Verifies date warning
   assert.ok(html.includes('id="recapDateWarningBanner"'), 'Missing recapDateWarningBanner');
   assert.ok(html.includes('id="btnSwapRecapDates"'), 'Missing btnSwapRecapDates');
   assert.ok(html.includes('id="excelPreviewModal"'), 'Missing excelPreviewModal');
-  assert.ok(html.includes('data-sheet="daily"') && html.includes('data-sheet="shifts"') && html.includes('data-sheet="periodic"') && html.includes('data-sheet="audit"'), 'All 4 sheet preview tabs must exist');
+  assert.ok(html.includes('id="excelPreviewMonthTabs"') && html.includes('data-sheet="shifts"') && html.includes('data-sheet="periodic"') && html.includes('data-sheet="audit"'), 'Monthly dynamic tabs and 3 supporting sheet preview tabs must exist');
   assert.ok(html.includes('id="btnConfirmExportExcel"'), 'Missing btnConfirmExportExcel save button');
 });
 
@@ -2573,8 +2605,9 @@ runner.register(T7, 'T7_T05_UI_THREE_HEADBARS_AND_PRESETS', 'index.html has 3 He
   assert.ok(skuModalPos > 0 && rawModalPos > skuModalPos, '#titanSkuReceiptsModal must precede #receiptRawModal in DOM order');
   assert.ok(html.includes('id="receiptRawModal"') && html.includes('z-[60]'), '#receiptRawModal must have z-[60] for drill-down layering');
 
-  // Recap data-sheet attributes preserved
-  for (const ds of ['daily', 'shifts', 'periodic', 'audit']) {
+  // Recap dynamic monthly tabs & supporting data-sheet attributes preserved
+  assert.ok(html.includes('id="excelPreviewMonthTabs"'), 'Missing excelPreviewMonthTabs');
+  for (const ds of ['shifts', 'periodic', 'audit']) {
     assert.ok(html.includes(`data-sheet="${ds}"`), `Missing Recap data-sheet="${ds}"`);
   }
 });
@@ -2701,14 +2734,311 @@ runner.register(T7, 'T7_T07_BUG_AUDIT_REGRESSIONS', 'Verifies securityGuard, rec
     }, b14Xlsx);
 
     const wb = xlsx.readFile(b14Xlsx);
-    const wsS3 = wb.Sheets['Rekap Mingguan & Bulanan'];
+    const wsS3 = wb.Sheets['Ringkasan & Performa SPD'];
     const rows = xlsx.utils.sheet_to_json(wsS3, { header: 1 });
     const weeklyDataRow = rows.find(r => r[0] === 'Mingguan' && r[1] === 'Minggu 3 (Des 2026)');
-    assert.ok(weeklyDataRow, 'Sheet 3 must include weekly data row');
-    assert.ok(Math.abs(weeklyDataRow[10] - 0.008) < 1e-6, `Expected 0.8% stored as 0.008 in Excel, got ${weeklyDataRow[10]} (B-14)`);
+    assert.ok(weeklyDataRow, 'Ringkasan & Performa SPD must include weekly data row');
+    assert.ok(Math.abs(weeklyDataRow[14] - 0.008) < 1e-6, `Expected 0.8% stored as 0.008 in Excel, got ${weeklyDataRow[14]} (B-14)`);
   } finally {
     if (fs.existsSync(b14Xlsx)) fs.unlinkSync(b14Xlsx);
   }
+});
+
+// ============================================================================
+// Tier 8: Laporan Sales Bulanan OMI & Reach Target / Performa SPD (8 Tests)
+// ============================================================================
+
+const T8 = 'Tier 8: Laporan Sales Bulanan OMI & Reach Target / Performa SPD (8 Tests)';
+
+// T8_M01: Calendar Weeks (Senin-Minggu) & Dynamic Monthly Target (28/29/30/31 days)
+runner.register(T8, 'T8_M01_CALENDAR_WEEKS_AND_MONTH_TARGET', 'Verifies Senin-Minggu calendar weeks and monthly target = 4.725.000 x total calendar days', async () => {
+  const tt = safeRequire('src/core/targetTracker.js');
+  assert.strictEqual(tt.DEFAULT_DAILY_TARGET, 4725000);
+
+  // Dynamic monthly targets across 28, 29 (leap year), 30, and 31 day months
+  assert.strictEqual(tt.getDaysInMonth(2026, 2), 28);
+  assert.strictEqual(tt.getMonthlyTarget(2026, 2), 4725000 * 28); // 132.300.000
+  assert.strictEqual(tt.getDaysInMonth(2028, 2), 29);
+  assert.strictEqual(tt.getMonthlyTarget(2028, 2), 4725000 * 29); // 137.025.000
+  assert.strictEqual(tt.getDaysInMonth(2026, 11), 30);
+  assert.strictEqual(tt.getMonthlyTarget(2026, 11), 4725000 * 30); // 141.750.000
+  assert.strictEqual(tt.getDaysInMonth(2026, 7), 31);
+  assert.strictEqual(tt.getMonthlyTarget(2026, 7), 4725000 * 31); // 146.475.000
+
+  // May 2026 starts Friday (May 1) -> Week 1 = May 1..3 (3 days), total 5 weeks
+  const mayWeeks = tt.getCalendarWeeksInMonth(2026, 5);
+  assert.strictEqual(mayWeeks.length, 5);
+  assert.strictEqual(mayWeeks[0].days.length, 3);
+  assert.strictEqual(mayWeeks[0].days[0].dayName, "JUM'AT");
+  assert.strictEqual(mayWeeks[0].days[2].dayName, 'MINGGU');
+
+  // Nov 2026 starts Sunday (Nov 1) -> Week 1 = Nov 1 (1 day), Week 6 = Nov 30 (1 day)
+  const novWeeks = tt.getCalendarWeeksInMonth(2026, 11);
+  assert.strictEqual(novWeeks.length, 6);
+  assert.strictEqual(novWeeks[0].days.length, 1);
+  assert.strictEqual(novWeeks[0].days[0].dayName, 'MINGGU');
+  assert.strictEqual(novWeeks[5].days.length, 1);
+  assert.strictEqual(novWeeks[5].days[0].dayName, 'SENIN');
+
+  // getCalendarWeekInMonth aligns with calendar weeks
+  assert.strictEqual(tt.getCalendarWeekInMonth('20260503').weekNo, 1);
+  assert.strictEqual(tt.getCalendarWeekInMonth('20260504').weekNo, 2);
+  assert.strictEqual(tt.getCalendarWeekInMonth('20261130').weekNo, 6);
+  assert.strictEqual(tt.formatMonthSheetName(2026, 7), 'JUL-26');
+  assert.strictEqual(tt.formatMonthSheetName(2026, 11), 'NOV-26');
+});
+
+// T8_M02: Option A Column Mapping & Shift 3+ Merging into Shift 2
+runner.register(T8, 'T8_M02_SHIFT3_MERGE_AND_OPSI_A_MAPPING', 'Maps Option A (KREDIT=CC only, Kredit Anggota excluded) and merges Shift 3+ into Shift 2', async () => {
+  const tt = safeRequire('src/core/targetTracker.js');
+  const recapData = {
+    daily: [{
+      tanggal: '07-03-2026', dateKey: '20260307', shiftCount: 3, totalStruk: 90,
+      penjBersihPOS: 5200000, tunai: 1500000, emoneyQris: 2800000,
+      debitCard: 300000, creditCard: 250000, kreditAnggota: 200000, voucher: 50000,
+      totalPembayaran: 5050000, totalVariance: 0
+    }],
+    shifts: [
+      { tanggal: '07-03-2026', dateKey: '20260307', shift: 1, tunai: 500000, emoneyQris: 1000000, debitCard: 100000, creditCard: 50000, kreditAnggota: 80000, penjualanBersihPOS: 1750000 },
+      { tanggal: '07-03-2026', dateKey: '20260307', shift: 2, tunai: 600000, emoneyQris: 1100000, debitCard: 150000, creditCard: 120000, kreditAnggota: 70000, penjualanBersihPOS: 2050000 },
+      { tanggal: '07-03-2026', dateKey: '20260307', shift: 3, tunai: 400000, emoneyQris: 700000, debitCard: 50000, creditCard: 80000, kreditAnggota: 50000, penjualanBersihPOS: 1400000 }
+    ]
+  };
+
+  const models = tt.buildMonthlySalesModel(recapData, 4725000);
+  assert.strictEqual(models.length, 1);
+  const mar = models[0];
+  assert.strictEqual(mar.sheetName, 'MAR-26');
+  assert.deepStrictEqual(mar.mergedShift3Dates, ['07/03/2026']);
+
+  const day7 = mar.weeks.flatMap(w => w.days).find(d => d.dateKey === '20260307');
+  assert.ok(day7 && day7.hasData);
+  // Shift 1 exact
+  assert.strictEqual(day7.shift1.cash, 500000);
+  assert.strictEqual(day7.shift1.qris, 1000000);
+  assert.strictEqual(day7.shift1.debit, 100000);
+  assert.strictEqual(day7.shift1.kredit, 50000, 'Option A: Shift 1 KREDIT must be CC only (not including Kredit Anggota 80k)');
+  // Shift 2 = Shift 2 + Shift 3 merged
+  assert.strictEqual(day7.shift2.cash, 1000000);
+  assert.strictEqual(day7.shift2.qris, 1800000);
+  assert.strictEqual(day7.shift2.debit, 200000);
+  assert.strictEqual(day7.shift2.kredit, 200000, 'Option A: Shift 2+3 KREDIT must be CC only (120k + 80k)');
+  assert.strictEqual(day7.totalSales, 4850000);
+  assert.strictEqual(day7.penjBersihPOS, 5200000);
+  assert.strictEqual(day7.targetDiff, 475000);
+});
+
+// T8_M03: Accurate Active-Day Average (SPD) for Weekly & Mid-Month Recaps
+runner.register(T8, 'T8_M03_ACCURATE_ACTIVE_DAY_AVERAGE_AND_SPD', 'Divides weekly and monthly SPD strictly by active days (>0) without NaN or calendar dilution', async () => {
+  const tt = safeRequire('src/core/targetTracker.js');
+  // 2 active days inside a 7-day week in July 2026
+  const recapData = {
+    daily: [
+      { tanggal: '16-07-2026', dateKey: '20260716', penjBersihPOS: 4000000, tunai: 1000000, emoneyQris: 2500000, debitCard: 200000, creditCard: 300000 },
+      { tanggal: '17-07-2026', dateKey: '20260717', penjBersihPOS: 5000000, tunai: 2000000, emoneyQris: 2500000, debitCard: 300000, creditCard: 200000 }
+    ],
+    shifts: []
+  };
+  const models = tt.buildMonthlySalesModel(recapData, 4725000);
+  const jul = models[0];
+  assert.strictEqual(jul.totals.activeNetDays, 2);
+  // SPD must be 9.000.000 / 2 = 4.500.000 (NOT divided by 31 or 7)
+  assert.strictEqual(jul.averages.penjBersihPOS, 4500000);
+  assert.strictEqual(jul.averages.targetDiff, -225000);
+  // Week 3 (July 13..19) must average over 2 active days
+  const w3 = jul.weeks.find(w => w.weekNo === 3);
+  assert.strictEqual(w3.totals.activeNetDays, 2);
+  assert.strictEqual(w3.averages.penjBersihPOS, 4500000);
+  // Empty week (Week 1) must yield clean 0 (no NaN / Infinity)
+  const w1 = jul.weeks[0];
+  assert.strictEqual(w1.averages.penjBersihPOS, 0);
+  assert.strictEqual(w1.averages.targetDiff, 0);
+  assert.ok(Number.isFinite(w1.averages.targetPct));
+});
+
+// T8_M04: Daily & Period Target Performance Evaluation (Surplus, On-Target, Deficit, Monthly Pace)
+runner.register(T8, 'T8_M04_DAILY_AND_PERIOD_TARGET_PERFORMANCE', 'Evaluates surplus/deficit/on-target daily & multi-month SPD performance accurately', async () => {
+  const tt = safeRequire('src/core/targetTracker.js');
+
+  const sur = tt.evaluateDailyTarget(5000000, 4725000, true);
+  assert.strictEqual(sur.status, 'SURPLUS');
+  assert.strictEqual(sur.diff, 275000);
+  assert.strictEqual(sur.reached, true);
+
+  const exact = tt.evaluateDailyTarget(4725000, 4725000, true);
+  assert.strictEqual(exact.status, 'ON_TARGET');
+  assert.strictEqual(exact.diff, 0);
+  assert.strictEqual(exact.reached, true);
+
+  const def = tt.evaluateDailyTarget(4000000, 4725000, true);
+  assert.strictEqual(def.status, 'DEFICIT');
+  assert.strictEqual(def.diff, -725000);
+  assert.strictEqual(def.reached, false);
+
+  const perf = tt.computePeriodTargetPerformance([
+    { tanggal: '16-07-2026', dateKey: '20260716', penjBersihPOS: 5000000, totalStruk: 100 },
+    { tanggal: '17-07-2026', dateKey: '20260717', penjBersihPOS: 4000000, totalStruk: 80 },
+    { tanggal: '09-11-2026', dateKey: '20261109', penjBersihPOS: 4965950, totalStruk: 131 }
+  ], 4725000);
+
+  assert.strictEqual(perf.activeDays, 3);
+  assert.strictEqual(perf.daysReached, 2);
+  assert.strictEqual(perf.monthlyCount, 2);
+  assert.strictEqual(perf.monthlyCalendarDays, 61); // 31 (Jul) + 30 (Nov)
+  assert.strictEqual(perf.monthlyTargetTotal, 4725000 * 61);
+  assert.strictEqual(perf.paceTarget, 4725000 * 3);
+  assert.strictEqual(perf.paceDiff, (5000000 + 4000000 + 4965950) - (4725000 * 3));
+  assert.strictEqual(perf.months[0].sheetName, 'JUL-26');
+  assert.strictEqual(perf.months[1].sheetName, 'NOV-26');
+});
+
+// T8_M05: Multi-Month Excel Workbook Formulas (Zero #NAME?/#DIV/0!), Blank LPP, & Soft Palette
+runner.register(T8, 'T8_M05_EXCEL_MONTHLY_SHEETS_FORMULAS_AND_STYLES', 'Generates multi-month OMI sheets with error-free formulas, blank LPP, and soft color palette', async () => {
+  const exporter = safeRequire('src/core/excelExporter.js');
+  const outPath = path.join(__dirname, 'test', 'fixtures', 'generated_reports', 'test_t8_multimonth.xlsx');
+  if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+
+  const recap = {
+    startDate: '2026-07-16',
+    endDate: '2026-11-09',
+    dailyTarget: 4725000,
+    daily: [
+      { tanggal: '16-07-2026', dateKey: '20260716', shiftCount: 2, totalStruk: 95, penjBersihPOS: 2614400, tunai: 984200, emoneyQris: 1275900, debitCard: 253700, creditCard: 97550, kreditAnggota: 0, voucher: 0, totalPembayaran: 2611350, totalVariance: -98200 },
+      { tanggal: '09-11-2026', dateKey: '20261109', shiftCount: 2, totalStruk: 131, penjBersihPOS: 4965950, tunai: 1523300, emoneyQris: 3021150, debitCard: 0, creditCard: 295200, kreditAnggota: 110100, voucher: 0, totalPembayaran: 4949750, totalVariance: -29300 }
+    ],
+    shifts: [
+      { tanggal: '16-07-2026', dateKey: '20260716', shift: 1, idKasir: 'K01', namaKasir: 'KASIR 1', status: 'CLOSED', tunai: 366300, emoneyQris: 511450, debitCard: 216200, creditCard: 8000, kreditAnggota: 0, penjualanBersihPOS: 1077900, totalStruk: 40 },
+      { tanggal: '16-07-2026', dateKey: '20260716', shift: 2, idKasir: 'K02', namaKasir: 'KASIR 2', status: 'CLOSED', tunai: 617900, emoneyQris: 764450, debitCard: 37500, creditCard: 89550, kreditAnggota: 0, penjualanBersihPOS: 1536500, totalStruk: 55 },
+      { tanggal: '09-11-2026', dateKey: '20261109', shift: 1, idKasir: 'K01', namaKasir: 'KASIR 1', status: 'CLOSED', tunai: 599700, emoneyQris: 1112600, debitCard: 0, creditCard: 35600, kreditAnggota: 78100, penjualanBersihPOS: 1826550, totalStruk: 60 },
+      { tanggal: '09-11-2026', dateKey: '20261109', shift: 2, idKasir: 'K02', namaKasir: 'KASIR 2', status: 'CLOSED', tunai: 923600, emoneyQris: 1908550, debitCard: 0, creditCard: 259600, kreditAnggota: 32000, penjualanBersihPOS: 3139400, totalStruk: 71 }
+    ],
+    audit: { memberCredit: [], edcCards: [], vouchers: [] }
+  };
+
+  try {
+    await exporter.exportExcel(recap, outPath);
+    const wb = xlsx.readFile(outPath, { cellFormula: true });
+    assert.deepStrictEqual(
+      wb.SheetNames,
+      ['JUL-26', 'NOV-26', 'Rincian Per Shift', 'Ringkasan & Performa SPD', 'Audit Kredit & Kartu EDC']
+    );
+
+    // Inspect EVERY cell of JUL-26 & NOV-26 for zero formula errors (#NAME?, #REF!, #DIV/0!)
+    let countifFormulaFound = false;
+    for (const sName of ['JUL-26', 'NOV-26']) {
+      const ws = wb.Sheets[sName];
+      for (const [addr, cell] of Object.entries(ws)) {
+        if (addr.startsWith('!')) continue;
+        if (cell.f) {
+          assert.ok(!/#REF!|#NAME\?|#DIV\/0!/i.test(cell.f), `Broken formula in ${sName}!${addr}: ${cell.f}`);
+          if (cell.f.includes('COUNTIF(')) countifFormulaFound = true;
+        }
+        if (typeof cell.v === 'string') {
+          assert.ok(!/#REF!|#NAME\?|#DIV\/0!/i.test(cell.v), `Error string in ${sName}!${addr}: ${cell.v}`);
+        }
+      }
+      // LPP cell on first day row (C7) must be empty for manual cashier entry
+      assert.strictEqual(ws['C7'] ? ws['C7'].v : '', '', `${sName}!C7 (LPP) must be blank`);
+    }
+    assert.ok(countifFormulaFound, 'Monthly sheets must use COUNTIF active-day denominator for AVERAGE (SPD) formulas');
+
+    // Verify soft color palette fills in xl/styles.xml
+    const stylesXml = readZipEntryUtf8(outPath, 'xl/styles.xml');
+    for (const rgb of ['FEF3C7', 'DBEAFE', 'CCFBF1', 'EDE9FE', 'FEE2E2', 'E2E8F0', 'DCFCE7', 'BBF7D0']) {
+      assert.ok(stylesXml.includes(rgb), `Expected soft palette RGB ${rgb} in xl/styles.xml`);
+    }
+  } finally {
+    if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+  }
+});
+
+// T8_M06: Real July 16-21 Benchmark Match (Rp 0 Variance vs Sample JUL-26)
+runner.register(T8, 'T8_M06_REAL_JULY_BENCHMARK_ZERO_VARIANCE', 'Replicates verified JUL-26 daily & weekly totals to exact Rp 0 in exported Excel sheet', async () => {
+  const exporter = safeRequire('src/core/excelExporter.js');
+  const outPath = path.join(__dirname, 'test', 'fixtures', 'generated_reports', 'test_t8_july_bench.xlsx');
+  if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+
+  const shifts = [
+    { tanggal: '16-07-2026', dateKey: '20260716', shift: 1, tunai: 366300, emoneyQris: 511450, debitCard: 216200, creditCard: 8000, penjualanBersihPOS: 1077900 },
+    { tanggal: '16-07-2026', dateKey: '20260716', shift: 2, tunai: 617900, emoneyQris: 764450, debitCard: 37500, creditCard: 89550, penjualanBersihPOS: 1536500 },
+    { tanggal: '17-07-2026', dateKey: '20260717', shift: 1, tunai: 720050, emoneyQris: 726950, debitCard: 15400, creditCard: 38300, penjualanBersihPOS: 1518600 },
+    { tanggal: '17-07-2026', dateKey: '20260717', shift: 2, tunai: 2006150, emoneyQris: 681800, debitCard: 210500, creditCard: 0, penjualanBersihPOS: 2910700 },
+    { tanggal: '18-07-2026', dateKey: '20260718', shift: 1, tunai: 816250, emoneyQris: 691850, debitCard: 66000, creditCard: 131900, penjualanBersihPOS: 1727600 },
+    { tanggal: '18-07-2026', dateKey: '20260718', shift: 2, tunai: 1000750, emoneyQris: 1131200, debitCard: 0, creditCard: 40750, penjualanBersihPOS: 2186100 },
+    { tanggal: '19-07-2026', dateKey: '20260719', shift: 1, tunai: 665850, emoneyQris: 489200, debitCard: 44100, creditCard: 576000, penjualanBersihPOS: 1782950 },
+    { tanggal: '19-07-2026', dateKey: '20260719', shift: 2, tunai: 1211700, emoneyQris: 1043500, debitCard: 168400, creditCard: 299600, penjualanBersihPOS: 2772050 }
+  ];
+
+  try {
+    await exporter.exportExcel({ daily: [], shifts, dailyTarget: 4725000, audit: { memberCredit: [], edcCards: [], vouchers: [] } }, outPath);
+    const wb = xlsx.readFile(outPath);
+    const rows = xlsx.utils.sheet_to_json(wb.Sheets['JUL-26'], { header: 1 });
+
+    const findDay = (ddmm) => rows.find(r => r[0] === ddmm);
+    assert.strictEqual(findDay('16/07/2026')[11], 2611350);
+    assert.strictEqual(findDay('17/07/2026')[11], 4399150);
+    assert.strictEqual(findDay('18/07/2026')[11], 3878700);
+    assert.strictEqual(findDay('19/07/2026')[11], 4498350);
+
+    const w3Total = rows.find(r => r[0] === 'TOTAL MINGGU 3');
+    assert.strictEqual(w3Total[11], 2611350 + 4399150 + 3878700 + 4498350);
+    const monthTotal = rows.find(r => r[0] === 'TOTAL BULAN JULI 2026');
+    assert.strictEqual(monthTotal[13], 4725000 * 31); // Target Bulanan Juli = 146.475.000
+  } finally {
+    if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+  }
+});
+
+// T8_M07: Config Daily Target Persistence & Validation
+runner.register(T8, 'T8_M07_CONFIG_DAILY_TARGET_PERSISTENCE', 'Persists custom dailyTarget in config.json and safely falls back to 4.725.000 on invalid input', async () => {
+  const cache = safeRequire('src/core/cache.js');
+  const tt = safeRequire('src/core/targetTracker.js');
+
+  const tmpCfg = path.join(os.tmpdir(), `omi_target_cfg_${Date.now()}.json`);
+  try {
+    const defCfg = cache.loadConfig(tmpCfg);
+    assert.strictEqual(defCfg.dailyTarget, 4725000, 'Default config must initialize dailyTarget = 4725000');
+
+    cache.saveConfig(tmpCfg, { ...defCfg, dailyTarget: 5500000 });
+    const reloaded = cache.loadConfig(tmpCfg);
+    assert.strictEqual(reloaded.dailyTarget, 5500000);
+
+    // Invalid inputs fall back safely to 4.725.000
+    assert.strictEqual(tt.normalizeDailyTarget(0), 4725000);
+    assert.strictEqual(tt.normalizeDailyTarget(-50000), 4725000);
+    assert.strictEqual(tt.normalizeDailyTarget('invalid'), 4725000);
+    assert.strictEqual(tt.normalizeDailyTarget(null), 4725000);
+    assert.strictEqual(tt.normalizeDailyTarget(5250000), 5250000);
+  } finally {
+    if (fs.existsSync(tmpCfg)) fs.unlinkSync(tmpCfg);
+  }
+});
+
+// T8_M08: UI Reach Target Markup, IPC Wiring & App Pure Helpers
+runner.register(T8, 'T8_M08_UI_TARGET_MARKUP_AND_IPC_WIRING', 'Verifies Reach Target UI, Target Modal, SPD sub-tab, IPC saveTarget, and app.js target exports', async () => {
+  const html = fs.readFileSync(path.resolve(__dirname, 'src/ui/index.html'), 'utf8');
+  const mainSrc = fs.readFileSync(path.resolve(__dirname, 'main.js'), 'utf8');
+  const preloadSrc = fs.readFileSync(path.resolve(__dirname, 'preload.js'), 'utf8');
+  const app = safeRequire('src/ui/app.js');
+
+  for (const id of [
+    'dailyTargetStrip', 'dailyTargetBar', 'dailyTargetDeltaBadge', 'btnEditDailyTarget',
+    'recapTargetCard', 'rpTargetSpdActual', 'rpTargetMonthlyVal', 'rpTargetPaceDelta',
+    'rpTabDaily', 'rpTabMonthly', 'tbodyPeriodMonthlySpd',
+    'targetConfigModal', 'inputDailyTarget', 'btnSaveTargetModal', 'btnResetDefaultTarget',
+    'excelPreviewMonthTabs'
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `Missing UI element id="${id}" in index.html`);
+  }
+
+  assert.ok(mainSrc.includes('pos:save-target'), 'main.js must handle pos:save-target');
+  assert.ok(mainSrc.includes('targetPerformance'), 'main.js must include targetPerformance in recap payload');
+  assert.ok(preloadSrc.includes('saveTarget'), 'preload.js must expose saveTarget');
+
+  assert.strictEqual(typeof app.evaluateDailyTarget, 'function');
+  assert.strictEqual(typeof app.computePeriodTargetPerformance, 'function');
+  assert.strictEqual(typeof app.buildMonthlySalesModel, 'function');
+  assert.strictEqual(app.DEFAULT_DAILY_TARGET, 4725000);
 });
 
 // ============================================================================

@@ -4,6 +4,28 @@ Seluruh perubahan penting pada **OMI POS Log Analyzer & Shift Reconciliation** d
 
 ---
 
+## [1.2.0] - 2026-12-26
+
+### Fitur Baru
+- **Format Baru Laporan Sales Bulanan OMI (Pengganti Format Rekap Harian Lama):**
+  - Menambahkan modul murni `src/core/targetTracker.js` untuk pengelompokan minggu kalender **Senin–Minggu**, pemetaan Opsi A (`SHIFT 1` & `SHIFT 2` masing-masing `CASH | QRIS | DEBIT | KREDIT`, di mana `KREDIT` khusus Credit Card / `CC` sesuai format OMI; Shift 3+ otomatis digabung ke kolom Shift 2), serta kalkulasi Target & SPD.
+  - Memperbarui ekspor Excel Rekap Periode (`src/core/excelExporter.js`) agar membuat **1 sheet per bulan kalender penuh** (`MEI-26`, `JUN-26`, `JUL-26`, `NOV-26`, dst.) lengkap dengan blok mingguan Senin–Minggu, baris Sabtu/Minggu lembut, kolom `LPP` kosong terformat `#,##0` untuk input manual kasir, baris `TOTAL MINGGU`, `AVERAGE MINGGU (SPD)`, `TOTAL BULAN`, `AVERAGE BULAN (SPD)`, serta kotak ringkasan target di bagian bawah.
+  - Seluruh rumus Excel 100% live (`SUM` & `COUNTIF(..., ">0")` berbasis hari aktif saja) — bebas error `#NAME?`, `#REF!`, maupun `#DIV/0!`, sehingga akurat baik saat kasir merekap per minggu maupun per bulan penuh.
+  - Menggunakan **palet warna lembut yang nyaman dibaca & dicetak** (kop slate, grup kolom amber/biru/teal/lavender lembut, hijau mint untuk total, biru langit untuk rata-rata SPD, abu-abu lembut untuk Sabtu, dan merah muda lembut untuk Minggu).
+  - Tetap menyertakan & meningkatkan 3 sheet pendukung: **`Rincian Per Shift`** (ditambah kolom `% Target Harian`), **`Ringkasan & Performa SPD`** (Mingguan Senin–Minggu, Bulanan dengan `Target Bulanan = Target Harian × Total Hari Bulan`, dan Tahunan), serta **`Audit Kredit & Kartu EDC`** (Kredit Anggota, Kartu EDC + sorotan kartu pendek, dan Voucher Toko). Ekspor **TITAN 3-Sheet** tidak berubah.
+- **Reach Target Harian & Performa SPD (*Sales Per Day*):**
+  - Target penjualan bersih harian default **`Rp 4.725.000`** (`Penjualan Bersih POS` / Div 1–4), dapat diubah kasir/kepala toko kapan saja melalui modal **Atur Target Harian** (`pos:save-target`) dan tersimpan permanen di `config.json`.
+  - Target bulanan dihitung dinamis berdasarkan kalender: **`Target Harian × Total Hari Bulan Tersebut`** (28/29/30/31 hari — mis. Juli 31 hari = `Rp 146.475.000`).
+  - **Dashboard Harian:** Strip **Reach Target Harian** menampilkan progres bar, `% Capai`, nominal surplus (`+Rp ...`) atau kekurangan (`-Rp ...`), serta catatan kontribusi shift aktif.
+  - **Rekap Periode:** Panel 4-kartu **Performa SPD & Reach Target** (*SPD Aktual vs Target*, *Hari Tembus Target*, *Pace Periode*, dan *Progres Target Bulanan + Estimasi SPD Sisa Hari*), garis target putus-putus pada grafik tren harian SVG + tooltip selisih target, kolom `Target (+/-)` di tabel harian, serta sub-tab baru **`Performa SPD Bulanan`**.
+  - **Pop-up Preview Excel:** Menampilkan tab bulan dinamis (`JUL-26`, `NOV-26`, dst.) dengan pratinjau penuh tata letak OMI + kolom Target/SPD sebelum menyimpan file `Laporan_Sales_OMI_*.xlsx`.
+
+### Pengujian
+- **96/96 Automated QA Tests PASS** (menambahkan 8 pengujian otomatis **Tier 8**: `T8_M01`–`T8_M08` mencakup minggu kalender Senin–Minggu, Opsi A + penggabungan Shift 3+, akurasi SPD hari aktif, verifikasi benchmark `JUL-26` Rp 0 selisih, persistensi `dailyTarget`, dan integrasi UI/IPC).
+- Memperbaiki `T1_F04_READONLY_ENFORCE` agar memiliki fallback fixture sintetis bila dijalankan di clone/worktree bersih tanpa log toko nyata.
+
+---
+
 ## [1.1.0] - 2026-12-17
 
 ### Fitur Baru

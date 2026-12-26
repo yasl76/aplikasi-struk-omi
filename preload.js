@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('posAPI', {
   loadDate: (dateKey) => ipcRenderer.invoke('pos:load-date', dateKey),
   saveSimulation: (data) => ipcRenderer.invoke('pos:save-simulation', data),
   saveTheme: (theme) => ipcRenderer.invoke('pos:save-theme', theme),
+  saveTarget: (dailyTarget) => ipcRenderer.invoke('pos:save-target', dailyTarget),
   getPeriodRecap: (filter) => ipcRenderer.invoke('pos:get-period-recap', filter),
   exportExcel: (recapData) => ipcRenderer.invoke('pos:export-excel', recapData),
   getTitanRecap: (filter) => ipcRenderer.invoke('pos:get-titan-recap', filter),
